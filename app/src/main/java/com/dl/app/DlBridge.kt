@@ -72,6 +72,7 @@ class DlBridge(
     private val cancelledJobIds = ConcurrentHashMap.newKeySet<String>()
     @Volatile private var activeJobId: String? = null
     @Volatile private var lastQueuePushMs = 0L
+    @Volatile private var lastNotifPushMs = 0L
 
     private val libraryLock = Any()
     private val libraryFile: File get() = File(context.filesDir, "dl_library.json")
@@ -103,6 +104,10 @@ class DlBridge(
     )
 
     init {
+        DownloadService.onCancelActive = {
+            activeJobId?.let { cancelJob(it) }
+        }
+
         infoExecutor.execute {
             try {
                 val appCtx = context.applicationContext
@@ -137,6 +142,8 @@ class DlBridge(
             notifyEngineState()
         }
     }
+
+    fun hasActiveDownloads(): Boolean = queueJobs.isNotEmpty()
 
     private fun getCookiesFile(): File? {
         val file = File(context.filesDir, "youtube_cookies.txt")
@@ -214,6 +221,23 @@ class DlBridge(
             })
         }
         emitJs("window.onQueueUpdate && window.onQueueUpdate(${JSONObject.quote(arr.toString())});")
+
+        val active = queueJobs.firstOrNull()
+        if (active != null) {
+            if (force || now - lastNotifPushMs >= 750L) {
+                lastNotifPushMs = now
+                DownloadService.update(
+                    context = context,
+                    title = active.title,
+                    stage = active.stage,
+                    speed = active.speed,
+                    progress = if (active.progress >= 0f) active.progress.toInt() else -1,
+                    queuedCount = (queueJobs.size - 1).coerceAtLeast(0)
+                )
+            }
+        } else {
+            DownloadService.stop(context)
+        }
     }
 
     fun notifyLibraryState() {
@@ -475,7 +499,9 @@ class DlBridge(
         if (!waitForEngine()) {
             queueJobs.remove(job)
             notifyQueueState(force = true)
-            emitToast(initError ?: "Engine not ready", "error")
+            val errMsg = initError ?: "Engine not ready"
+            emitToast(errMsg, "error")
+            DownloadService.showDoneNotification(context, "Download failed", errMsg, true)
             return
         }
 
@@ -501,6 +527,7 @@ class DlBridge(
                     raw
                 }
                 emitToast(msg, "error")
+                DownloadService.showDoneNotification(context, "Download failed", msg, true)
             }
         } finally {
             activeJobId = null
@@ -546,6 +573,7 @@ class DlBridge(
 
             notifyLibraryState()
             emitToast("Saved: ${saved.first}", "success")
+            DownloadService.showDoneNotification(context, "Download complete", saved.first, false)
         } finally {
             tempDir.deleteRecursively()
         }
@@ -657,6 +685,12 @@ class DlBridge(
             throw Exception("Playlist download failed — check YouTube sign-in")
         }
         emitToast("Playlist saved: $plTitle ($savedCount/${items.size})", "success")
+        DownloadService.showDoneNotification(
+            context,
+            "Playlist saved",
+            "$plTitle ($savedCount/${items.size})",
+            false
+        )
     }
 
     private fun downloadOneItem(
@@ -1180,6 +1214,8 @@ class DlBridge(
     }
 
     fun shutdown() {
+        DownloadService.onCancelActive = null
+        DownloadService.stop(context)
         cancelInfo()
         stopAudio()
         activeJobId?.let { cancelJob(it) }

@@ -23,6 +23,12 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.WindowCompat
 import org.json.JSONObject
 import java.io.File
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.core.app.ActivityCompat
+import androidx.core.content.ContextCompat
+
 
 class MainActivity : AppCompatActivity() {
 
@@ -94,6 +100,18 @@ class MainActivity : AppCompatActivity() {
 
         extractSharedUrl(intent)?.let { pendingSharedUrl = it }
         webView.loadUrl("file:///android_asset/www/index.html")
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
+                != PackageManager.PERMISSION_GRANTED
+            ) {
+                ActivityCompat.requestPermissions(
+                    this,
+                    arrayOf(Manifest.permission.POST_NOTIFICATIONS),
+                    101
+                )
+            }
+        }
+
     }
 
     private fun showVideoOverlay(title: String, uriStr: String, mime: String) {
@@ -355,6 +373,10 @@ class MainActivity : AppCompatActivity() {
             } else {
                 closeLoginOverlay()
             }
+            return
+        }
+                if (bridge.hasActiveDownloads()) {
+            moveTaskToBack(true)
             return
         }
         super.onBackPressed()
