@@ -24,7 +24,8 @@ import java.util.concurrent.atomic.AtomicBoolean
 class DlBridge(
     private val context: Context,
     private val webView: WebView,
-    private val onThemeChange: (Boolean) -> Unit
+    private val onThemeChange: (Boolean) -> Unit,
+    private val onOpenLogin: () -> Unit
 ) {
     private val executor = Executors.newCachedThreadPool()
     private val engineReady = AtomicBoolean(false)
@@ -54,7 +55,6 @@ class DlBridge(
                 YoutubeDL.getInstance().init(appCtx)
                 FFmpeg.getInstance().init(appCtx)
 
-                // Replace outdated bundled yt-dlp once on first launch
                 val prefs = appCtx.getSharedPreferences("dl_prefs", Context.MODE_PRIVATE)
                 if (!prefs.getBoolean("ytdlp_updated_v1", false)) {
                     try {
@@ -67,9 +67,7 @@ class DlBridge(
                         ) {
                             prefs.edit().putBoolean("ytdlp_updated_v1", true).apply()
                         }
-                    } catch (_: Exception) {
-                        // Offline or update skipped — continue with bundled binary
-                    }
+                    } catch (_: Exception) {}
                 }
 
                 engineReady.set(true)
@@ -80,10 +78,32 @@ class DlBridge(
         }
     }
 
+    private fun getCookiesFile(): File? {
+        val file = File(context.filesDir, "youtube_cookies.txt")
+        return if (file.exists() && file.length() > 40) file else null
+    }
+
+    private fun isYouTubeUrl(url: String): Boolean =
+        url.contains("youtube.com", ignoreCase = true) || url.contains("youtu.be", ignoreCase = true)
+
     fun notifyEngineState() {
         val ready = engineReady.get()
         val err = if (initError != null) JSONObject.quote(initError) else "null"
         emitJs("window.onEngineState && window.onEngineState($ready, $err);")
+    }
+
+    fun notifyCookieState() {
+        val connected = getCookiesFile() != null
+        emitJs("window.onCookieState && window.onCookieState($connected, null);")
+    }
+
+    fun onCookiesUpdated(connected: Boolean, msg: String) {
+        emitJs("window.onCookieState && window.onCookieState($connected, ${JSONObject.quote(msg)});")
+    }
+
+    @JavascriptInterface
+    fun openYouTubeLogin() {
+        onOpenLogin()
     }
 
     @JavascriptInterface
@@ -124,11 +144,17 @@ class DlBridge(
             }
 
             try {
+                val cookies = if (isYouTubeUrl(url)) getCookiesFile() else null
                 val request = YoutubeDLRequest(url).apply {
                     addOption("--no-playlist")
                     addOption("--skip-download")
                     addOption("--dump-json")
                     addOption("--no-warnings")
+                    if (cookies != null) {
+                        addOption("--cookies", cookies.absolutePath)
+                    } else if (isYouTubeUrl(url)) {
+                        addOption("--extractor-args", "youtube:player_client=android_vr")
+                    }
                 }
 
                 val response = YoutubeDL.getInstance().execute(request, "info")
@@ -186,7 +212,6 @@ class DlBridge(
             } catch (e: Exception) {
                 if (infoCancelled) return@execute
 
-                // Instant fallback for YouTube links via oEmbed
                 val fallback = fetchYouTubeOEmbed(url)
                 if (fallback != null && !infoCancelled) {
                     emitJs("window.onInfoResult && window.onInfoResult(${JSONObject.quote(fallback.toString())});")
@@ -206,6 +231,43 @@ class DlBridge(
         } catch (_: Exception) {}
     }
 
+    private fun buildDownloadRequest(
+        url: String,
+        safeFormat: String,
+        quality: String,
+        outputTemplate: String,
+        cookies: File?,
+        playerClient: String?
+    ): YoutubeDLRequest {
+        return YoutubeDLRequest(url).apply {
+            addOption("--no-playlist")
+            addOption("--restrict-filenames")
+            addOption("-N", "4")
+            addOption("--newline")
+
+            if (cookies != null) {
+                addOption("--cookies", cookies.absolutePath)
+            } else if (!playerClient.isNullOrBlank()) {
+                addOption("--extractor-args", "youtube:player_client=$playerClient")
+            }
+
+            if (safeFormat == "mp3") {
+                val bitrate = audioBitrateMap[quality] ?: "320K"
+                addOption("-x")
+                addOption("--audio-format", "mp3")
+                addOption("--audio-quality", bitrate)
+            } else {
+                val sort = videoSortMap[quality] ?: videoSortMap["1080"]!!
+                addOption("-f", "bv*+ba/b")
+                addOption("-S", sort)
+                addOption("--merge-output-format", "mp4")
+                addOption("--postprocessor-args", "Merger+ffmpeg_o:-c:v copy -c:a aac")
+            }
+
+            addOption("-o", outputTemplate)
+        }
+    }
+
     @JavascriptInterface
     fun startDownload(url: String, format: String, quality: String) {
         cancelDownload()
@@ -222,38 +284,42 @@ class DlBridge(
 
             try {
                 val outputTemplate = File(tempDir, "%(title).80s.%(ext)s").absolutePath
-                val request = YoutubeDLRequest(url).apply {
-                    addOption("--no-playlist")
-                    addOption("--restrict-filenames")
-                    addOption("-N", "4")
-                    addOption("--newline")
+                val yt = isYouTubeUrl(url)
+                val cookies = if (yt) getCookiesFile() else null
 
-                    if (safeFormat == "mp3") {
-                        val bitrate = audioBitrateMap[quality] ?: "320K"
-                        addOption("-x")
-                        addOption("--audio-format", "mp3")
-                        addOption("--audio-quality", bitrate)
-                    } else {
-                        val sort = videoSortMap[quality] ?: videoSortMap["1080"]!!
-                        addOption("-f", "bv*+ba/b")
-                        addOption("-S", sort)
-                        addOption("--merge-output-format", "mp4")
-                        addOption("--postprocessor-args", "Merger+ffmpeg_o:-c:v copy -c:a aac")
-                    }
-
-                    addOption("-o", outputTemplate)
+                val clientsToTry: List<String?> = when {
+                    !yt || cookies != null -> listOf(null)
+                    else -> listOf("android_vr", "tv")
                 }
 
-                YoutubeDL.getInstance().execute(request, "dl") { progress, _, line ->
-                    if (!dlCancelled) {
-                        val pct = if (progress >= 0f) progress.coerceIn(0f, 100f) else -1f
-                        emitJs("window.onDownloadProgress && window.onDownloadProgress($pct, ${JSONObject.quote(line)});")
+                var lastError: Exception? = null
+                var succeeded = false
+
+                for (client in clientsToTry) {
+                    if (dlCancelled) break
+                    try {
+                        val req = buildDownloadRequest(url, safeFormat, quality, outputTemplate, cookies, client)
+                        YoutubeDL.getInstance().execute(req, "dl") { progress, _, line ->
+                            if (!dlCancelled) {
+                                val pct = if (progress >= 0f) progress.coerceIn(0f, 100f) else -1f
+                                emitJs("window.onDownloadProgress && window.onDownloadProgress($pct, ${JSONObject.quote(line)});")
+                            }
+                        }
+                        succeeded = true
+                        break
+                    } catch (e: Exception) {
+                        lastError = e
+                        if (dlCancelled) break
                     }
                 }
 
                 if (dlCancelled) {
                     emitJs("window.onDownloadCancelled && window.onDownloadCancelled();")
                     return@execute
+                }
+
+                if (!succeeded) {
+                    throw lastError ?: Exception("Download failed")
                 }
 
                 val targetExt = ".$safeFormat"
@@ -268,8 +334,16 @@ class DlBridge(
                 if (dlCancelled) {
                     emitJs("window.onDownloadCancelled && window.onDownloadCancelled();")
                 } else {
-                    val msg = extractCleanError(e.message) ?: "Download failed"
-                    emitJs("window.onDownloadError && window.onDownloadError(${JSONObject.quote(msg)});")
+                    val rawMsg = extractCleanError(e.message) ?: "Download failed"
+                    val friendlyMsg = if (
+                        rawMsg.contains("sign in", ignoreCase = true) ||
+                        rawMsg.contains("not a bot", ignoreCase = true)
+                    ) {
+                        "YouTube sign-in needed — tap the key icon above"
+                    } else {
+                        rawMsg
+                    }
+                    emitJs("window.onDownloadError && window.onDownloadError(${JSONObject.quote(friendlyMsg)});")
                 }
             } finally {
                 tempDir.deleteRecursively()
@@ -303,10 +377,7 @@ class DlBridge(
     }
 
     private fun fetchYouTubeOEmbed(url: String): JSONObject? {
-        if (!url.contains("youtube.com", ignoreCase = true) &&
-            !url.contains("youtu.be", ignoreCase = true)
-        ) return null
-
+        if (!isYouTubeUrl(url)) return null
         return try {
             val encoded = URLEncoder.encode(url, "UTF-8")
             val conn = URL("https://www.youtube.com/oembed?url=$encoded&format=json")

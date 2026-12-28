@@ -723,3 +723,8 @@ body {
   max-width: 552px;
   margin: auto;
 }
+
+.icon-btn.connected {
+  color: var(--success);
+  border-color: rgba(22, 163, 74, 0.35);
+}

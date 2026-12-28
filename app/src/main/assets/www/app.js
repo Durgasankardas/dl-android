@@ -419,3 +419,22 @@ window.onUpdateResult = (ok, msg) => {
   setState(ok ? 'success' : 'error', ok ? 'UPDATED' : 'ERROR')
   setMessage(msg, ok ? 'success' : 'error')
 }
+
+const cookieBtn = document.getElementById('cookie-btn')
+
+if (cookieBtn) {
+  cookieBtn.addEventListener('click', () => {
+    if (!isAndroid || isDownloading) return
+    window.AndroidBridge.openYouTubeLogin()
+  })
+}
+
+window.onCookieState = (connected, msg) => {
+  if (cookieBtn) {
+    cookieBtn.classList.toggle('connected', Boolean(connected))
+  }
+  if (msg) {
+    setState(connected ? 'success' : '', connected ? 'LINKED' : 'READY')
+    setMessage(msg, connected ? 'success' : '')
+  }
+}
