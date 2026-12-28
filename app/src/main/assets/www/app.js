@@ -15,6 +15,7 @@ const themeToggle = document.getElementById('theme-toggle')
 const themeIcon = document.getElementById('theme-icon')
 const updateBtn = document.getElementById('update-btn')
 const cookieBtn = document.getElementById('cookie-btn')
+const nyCanvas = document.getElementById('ny-canvas')
 
 // Top Queue Strip
 const queueDrawer = document.getElementById('queue-drawer')
@@ -97,12 +98,20 @@ let currentInspect = {
 let playingAudioId = null
 let isSeekingAudio = false
 
+// New Year FX State
+const nyCtx = nyCanvas ? nyCanvas.getContext('2d') : null
+let nyRaf = null
+let nyDust = []
+let nyBurst = []
+
 const DEFAULT_HINT = 'Paste or share any video or playlist link'
 const VIDEO_LABELS = { '2160': '4K', '1440': '2K', '1080': '1080p', '720': '720p', '480': '480p' }
+const THEME_ORDER = ['light', 'dark', 'newyear']
 
 const ICONS = {
   sun: '<circle cx="12" cy="12" r="4"></circle><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"></path>',
   moon: '<path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path>',
+  sparkle: '<path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3z"></path><path d="M19 16l.8 2.2L22 19l-2.2.8L19 22l-.8-2.2L16 19l2.2-.8L19 16z"></path>',
   link: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>',
   youtube: '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="5" width="20" height="14" rx="4"/><polygon points="10 9 15 12 10 15 10 9" fill="currentColor" stroke="none"/></svg>',
   instagram: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="5"/><circle cx="12" cy="12" r="4"/><circle cx="17.5" cy="6.5" r="0.8" fill="currentColor"/></svg>',
@@ -111,12 +120,117 @@ const ICONS = {
   video: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="5" width="15" height="14" rx="2"/><path d="M17 10l5-3v10l-5-3z"/></svg>'
 }
 
-// --- 1. Theme & View Switch ---
+// --- 1. New Year Ambient Dust & Save Burst ---
+function resizeNyCanvas() {
+  if (!nyCanvas) return
+  nyCanvas.width = window.innerWidth
+  nyCanvas.height = window.innerHeight
+}
+
+function initNyDust() {
+  nyDust = Array.from({ length: 24 }, () => ({
+    x: Math.random() * window.innerWidth,
+    y: Math.random() * window.innerHeight,
+    r: Math.random() * 1.4 + 0.5,
+    vy: -(Math.random() * 0.22 + 0.08),
+    vx: (Math.random() - 0.5) * 0.14,
+    a: Math.random() * 0.45 + 0.15
+  }))
+}
+
+function drawNyFrame() {
+  if (!nyCtx || !nyCanvas) return
+  nyCtx.clearRect(0, 0, nyCanvas.width, nyCanvas.height)
+
+  for (const p of nyDust) {
+    p.x += p.vx
+    p.y += p.vy
+    if (p.y < -4) {
+      p.y = nyCanvas.height + 4
+      p.x = Math.random() * nyCanvas.width
+    }
+    nyCtx.fillStyle = `rgba(245, 196, 81, ${p.a})`
+    nyCtx.beginPath()
+    nyCtx.arc(p.x, p.y, p.r, 0, Math.PI * 2)
+    nyCtx.fill()
+  }
+
+  for (let i = nyBurst.length - 1; i >= 0; i--) {
+    const b = nyBurst[i]
+    b.x += b.vx
+    b.y += b.vy
+    b.vy += 0.12
+    b.life -= 0.02
+    if (b.life <= 0) {
+      nyBurst.splice(i, 1)
+      continue
+    }
+    nyCtx.fillStyle = b.color.replace('ALPHA', b.life.toFixed(2))
+    nyCtx.fillRect(b.x, b.y, b.size, b.size * 0.6)
+  }
+
+  nyRaf = requestAnimationFrame(drawNyFrame)
+}
+
+function startNewYearFx() {
+  if (!nyCanvas || nyRaf) return
+  resizeNyCanvas()
+  initNyDust()
+  window.addEventListener('resize', resizeNyCanvas)
+  drawNyFrame()
+}
+
+function stopNewYearFx() {
+  if (nyRaf) {
+    cancelAnimationFrame(nyRaf)
+    nyRaf = null
+  }
+  nyBurst = []
+  window.removeEventListener('resize', resizeNyCanvas)
+  if (nyCtx && nyCanvas) nyCtx.clearRect(0, 0, nyCanvas.width, nyCanvas.height)
+}
+
+function burstNewYearConfetti() {
+  if (document.documentElement.getAttribute('data-theme') !== 'newyear' || !nyCanvas) return
+  const colors = [
+    'rgba(245, 196, 81, ALPHA)',
+    'rgba(253, 224, 141, ALPHA)',
+    'rgba(255, 248, 220, ALPHA)'
+  ]
+  const cx = nyCanvas.width / 2
+  const cy = nyCanvas.height * 0.25
+  for (let i = 0; i < 28; i++) {
+    const angle = Math.random() * Math.PI * 2
+    const speed = Math.random() * 4.5 + 1.8
+    nyBurst.push({
+      x: cx,
+      y: cy,
+      vx: Math.cos(angle) * speed,
+      vy: Math.sin(angle) * speed - 2.2,
+      size: Math.random() * 4 + 3,
+      life: 1,
+      color: colors[i % colors.length]
+    })
+  }
+}
+
+// --- 2. Theme & View Switch ---
 function applyTheme(theme) {
-  document.documentElement.setAttribute('data-theme', theme)
-  themeIcon.innerHTML = theme === 'dark' ? ICONS.sun : ICONS.moon
-  localStorage.setItem('dl-theme', theme)
-  if (isAndroid) window.AndroidBridge.setTheme(theme)
+  const safeTheme = THEME_ORDER.includes(theme) ? theme : 'light'
+  document.documentElement.setAttribute('data-theme', safeTheme)
+
+  if (safeTheme === 'newyear') {
+    themeIcon.innerHTML = ICONS.sparkle
+    startNewYearFx()
+  } else {
+    themeIcon.innerHTML = safeTheme === 'dark' ? ICONS.sun : ICONS.moon
+    stopNewYearFx()
+  }
+
+  localStorage.setItem('dl-theme', safeTheme)
+  if (isAndroid) {
+    window.AndroidBridge.setTheme(safeTheme === 'light' ? 'light' : 'dark')
+  }
 }
 
 const savedTheme =
@@ -125,8 +239,10 @@ const savedTheme =
 applyTheme(savedTheme)
 
 themeToggle.addEventListener('click', () => {
-  const current = document.documentElement.getAttribute('data-theme')
-  applyTheme(current === 'dark' ? 'light' : 'dark')
+  const current = document.documentElement.getAttribute('data-theme') || 'light'
+  const next = THEME_ORDER[(THEME_ORDER.indexOf(current) + 1) % THEME_ORDER.length]
+  applyTheme(next)
+  if (next === 'newyear') setMessage('Happy New Year 2027 · Midnight Gold', '')
 })
 
 function switchView(nextView) {
@@ -145,7 +261,7 @@ viewToggleBtn.addEventListener('click', () => {
   switchView(activeView === 'downloader' ? 'library' : 'downloader')
 })
 
-// --- 2. Helpers ---
+// --- 3. Helpers ---
 function detectPlatform(urlText) {
   const value = urlText.trim().toLowerCase()
   if (!value) return { name: null, icon: ICONS.link }
@@ -245,7 +361,7 @@ function updateButtonLabel() {
   }
 }
 
-// --- 3. Staged Preview & Controls ---
+// --- 4. Staged Preview & Controls ---
 previewThumb.addEventListener('load', () => previewThumb.classList.add('loaded'))
 previewThumb.addEventListener('error', () => previewThumb.classList.remove('loaded'))
 
@@ -414,7 +530,6 @@ form.addEventListener('submit', (e) => {
     window.AndroidBridge.enqueueDownload(videoUrl, selectedFormat, quality, title, thumb, isPl)
   }
 
-  // Immediately reset dock so user can paste another video right away
   input.value = ''
   collapseAll()
   platformIcon.innerHTML = ICONS.link
@@ -423,7 +538,7 @@ form.addEventListener('submit', (e) => {
   setMessage(isPl ? 'Playlist queued — paste another link anytime' : 'Download started — paste another link anytime', '')
 })
 
-// --- 4. Top Active Queue Strip ---
+// --- 5. Top Active Queue Strip ---
 queueExpandBtn.addEventListener('click', () => {
   queueExpanded = !queueExpanded
   queuePendingList.classList.toggle('hidden', !queueExpanded)
@@ -501,7 +616,7 @@ queuePendingList.addEventListener('click', (e) => {
   }
 })
 
-// --- 5. Library Rendering (Videos / Audio / Playlists) ---
+// --- 6. Library Rendering (Videos / Audio / Playlists) ---
 libTabs.forEach((tab) => {
   tab.addEventListener('click', () => {
     activeLibTab = tab.dataset.tab
@@ -521,7 +636,6 @@ function renderLibrary() {
   const audios = libraryItems.filter((i) => i.category === 'audio')
   const playlistEntries = libraryItems.filter((i) => i.category === 'playlist')
 
-  // Group playlists by playlistId
   const plMap = new Map()
   playlistEntries.forEach((item) => {
     const pid = item.playlistId || 'default_pl'
@@ -612,12 +726,11 @@ function renderLibrary() {
             <p class="media-title">${escapeHtml(item.title)}</p>
             <p class="media-sub">${escapeHtml(subParts.join(' · '))}</p>
           </div>
-            <div class="media-actions">
+          <div class="media-actions">
             <button class="play-chip ${isPlayingThis ? 'playing' : ''}" type="button" data-play-id="${item.id}">
               ${isPlayingThis ? 'Playing' : 'Play'}
             </button>
           </div>
-
         </div>
       `
     })
@@ -638,8 +751,7 @@ libraryList.addEventListener('click', (e) => {
   }
 })
 
-
-// --- 6. Audio Mini-Player Controls ---
+// --- 7. Audio Mini-Player Controls ---
 apToggleBtn.addEventListener('click', () => {
   if (isAndroid) window.AndroidBridge.toggleAudioPause()
 })
@@ -657,7 +769,7 @@ apSeekEl.addEventListener('change', () => {
   if (isAndroid) window.AndroidBridge.seekAudio(Number(apSeekEl.value))
 })
 
-// --- 7. Topbar Buttons ---
+// --- 8. Topbar Buttons ---
 if (cookieBtn) {
   cookieBtn.addEventListener('click', () => {
     if (isAndroid) window.AndroidBridge.openYouTubeLogin()
@@ -672,7 +784,7 @@ updateBtn.addEventListener('click', () => {
   window.AndroidBridge.updateEngine()
 })
 
-// --- 8. Native Android Callbacks ---
+// --- 9. Native Android Callbacks ---
 window.onEngineState = (ready, err, turbo) => {
   if (ready) {
     telemetryEl.textContent = turbo ? 'Turbo · Downloads/dl' : 'Downloads/dl'
@@ -732,7 +844,6 @@ window.onInfoResult = (jsonStr) => {
       syncAvailableVideoQualities(null)
     }
 
-    // Show switch button if link contains both a video and a playlist
     if (currentInspect.hasPlaylist && !/\/playlist/i.test(input.value)) {
       playlistSwitchBtn.textContent = currentInspect.isPlaylist
         ? 'Switch to single video'
@@ -820,6 +931,7 @@ window.onToast = (msg, tone) => {
   } else if (tone === 'success') {
     setState('success', 'SAVED')
     setMessage(msg, 'success')
+    burstNewYearConfetti()
   } else {
     setMessage(msg, '')
   }
@@ -830,4 +942,3 @@ window.onUpdateResult = (ok, msg) => {
   setState(ok ? 'success' : 'error', ok ? 'UPDATED' : 'ERROR')
   setMessage(msg, ok ? 'success' : 'error')
 }
- 

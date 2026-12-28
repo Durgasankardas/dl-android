@@ -1041,3 +1041,89 @@ input[type="url"]::placeholder {
     text-align: center;
   }
 }
+
+
+/* --- New Year 2027 Theme (Midnight Champagne) --- */
+[data-theme="newyear"] {
+  --canvas: #0e1013;
+  --surface: #15171f;
+  --well: #0f1117;
+  --text: #f7f4eb;
+  --muted: #9a9589;
+  --subtle: #646057;
+  --border: rgba(245, 196, 81, 0.14);
+  --border-strong: rgba(245, 196, 81, 0.28);
+  --accent: #f5c451;
+  --accent-soft: rgba(245, 196, 81, 0.16);
+  --btn-bg: linear-gradient(135deg, #f8d477 0%, #d49b2a 100%);
+  --btn-bg-hover: linear-gradient(135deg, #fde08d 0%, #e0a835 100%);
+  --btn-text: #14110a;
+  --danger: #f87171;
+  --success: #4ade80;
+
+  --shadow-dock:
+    0 24px 50px -18px rgba(0, 0, 0, 0.78),
+    0 0 28px -12px rgba(245, 196, 81, 0.14),
+    inset 0 1px 0 rgba(245, 196, 81, 0.14);
+  --shadow-well:
+    inset 0 2px 4px rgba(0, 0, 0, 0.5),
+    0 1px 0 rgba(245, 196, 81, 0.06);
+  --shadow-thumb:
+    0 2px 8px rgba(0, 0, 0, 0.45),
+    inset 0 1px 0 rgba(245, 196, 81, 0.16);
+  --shadow-btn:
+    0 6px 18px -4px rgba(245, 196, 81, 0.35),
+    inset 0 1px 0 rgba(255, 255, 255, 0.45);
+}
+
+[data-theme="newyear"] body {
+  background:
+    radial-gradient(circle at 50% 0%, rgba(245, 196, 81, 0.11), transparent 58%),
+    var(--canvas);
+}
+
+.shell {
+  position: relative;
+  z-index: 1;
+}
+
+.ny-canvas {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  z-index: 0;
+  opacity: 0;
+  transition: opacity 0.4s ease;
+}
+
+[data-theme="newyear"] .ny-canvas {
+  opacity: 1;
+}
+
+.ny-badge {
+  display: none;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  color: var(--accent);
+  padding: 3px 7px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  border: 1px solid var(--border-strong);
+}
+
+[data-theme="newyear"] .ny-badge {
+  display: inline-flex;
+  align-items: center;
+}
+
+[data-theme="newyear"] .primary-btn {
+  background: var(--btn-bg);
+}
+
+[data-theme="newyear"] .queue-progress-bar {
+  background: linear-gradient(90deg, #d49b2a, #fde08d);
+}
