@@ -156,11 +156,27 @@ class DlBridge(
         infoCancelled = false
 
         executor.execute {
+            var sentQuickPreview = false
+
+            // 1. Instant YouTube preview (~0.3s) so formats open immediately
+            if (isYouTubeUrl(url)) {
+                val quick = fetchYouTubeOEmbed(url)
+                if (quick != null && !infoCancelled) {
+                    sentQuickPreview = true
+                    emitJs("window.onInfoResult && window.onInfoResult(${JSONObject.quote(quick.toString())});")
+                }
+            }
+
+            if (infoCancelled) return@execute
+
             if (!waitForEngine()) {
-                emitJs("window.onInfoError && window.onInfoError(${JSONObject.quote(initError ?: "Engine not ready")});")
+                if (!sentQuickPreview) {
+                    emitJs("window.onInfoError && window.onInfoError(${JSONObject.quote(initError ?: "Engine not ready")});")
+                }
                 return@execute
             }
 
+            // 2. Background full metadata fetch for duration & max resolution
             try {
                 val cookies = if (isYouTubeUrl(url)) getCookiesFile() else null
                 val request = YoutubeDLRequest(url).apply {
@@ -227,15 +243,9 @@ class DlBridge(
 
                 emitJs("window.onInfoResult && window.onInfoResult(${JSONObject.quote(payload.toString())});")
             } catch (e: Exception) {
-                if (infoCancelled) return@execute
-
-                val fallback = fetchYouTubeOEmbed(url)
-                if (fallback != null && !infoCancelled) {
-                    emitJs("window.onInfoResult && window.onInfoResult(${JSONObject.quote(fallback.toString())});")
-                } else {
-                    val msg = extractCleanError(e.message) ?: "Preview unavailable"
-                    emitJs("window.onInfoError && window.onInfoError(${JSONObject.quote(msg)});")
-                }
+                if (infoCancelled || sentQuickPreview) return@execute
+                val msg = extractCleanError(e.message) ?: "Preview unavailable"
+                emitJs("window.onInfoError && window.onInfoError(${JSONObject.quote(msg)});")
             }
         }
     }
@@ -250,6 +260,8 @@ class DlBridge(
 
     @JavascriptInterface
     fun startDownload(url: String, format: String, quality: String) {
+        // Stop background metadata fetch so it doesn't compete with download
+        cancelInfo()
         cancelDownload()
         dlCancelled = false
 
@@ -269,7 +281,9 @@ class DlBridge(
                 val request = YoutubeDLRequest(url).apply {
                     addOption("--no-playlist")
                     addOption("--restrict-filenames")
-                    addOption("-N", "4")
+                    addOption("--no-mtime")
+                    addOption("-N", "8")
+                    addOption("--http-chunk-size", "10M")
                     addOption("--newline")
                     applyJsRuntimeAndCache()
 
@@ -279,16 +293,17 @@ class DlBridge(
 
                     if (safeFormat == "mp3") {
                         val bitrate = audioBitrateMap[quality] ?: "320K"
-                        addOption("-f", "ba/b")
+                        addOption("-f", "ba[ext=m4a]/ba/b")
                         addOption("-x")
                         addOption("--audio-format", "mp3")
                         addOption("--audio-quality", bitrate)
+                        addOption("--postprocessor-args", "ExtractAudio+ffmpeg_o:-threads 4")
                     } else {
                         val sort = videoSortMap[quality] ?: videoSortMap["1080"]!!
-                        addOption("-f", "bv*+ba/b")
+                        // Grab native AAC (m4a) so FFmpeg merges via instant stream-copy (no re-encode)
+                        addOption("-f", "bv*+ba[ext=m4a]/bv*+ba/b")
                         addOption("-S", sort)
                         addOption("--merge-output-format", "mp4")
-                        addOption("--postprocessor-args", "Merger+ffmpeg_o:-c:v copy -c:a aac")
                     }
 
                     addOption("-o", outputTemplate)
@@ -366,8 +381,8 @@ class DlBridge(
             val encoded = URLEncoder.encode(url, "UTF-8")
             val conn = URL("https://www.youtube.com/oembed?url=$encoded&format=json")
                 .openConnection() as HttpURLConnection
-            conn.connectTimeout = 5000
-            conn.readTimeout = 5000
+            conn.connectTimeout = 4000
+            conn.readTimeout = 4000
             if (conn.responseCode != 200) return null
 
             val body = conn.inputStream.bufferedReader().use { it.readText() }

@@ -188,9 +188,11 @@ function showPreviewSkeleton() {
   previewDuration.textContent = ''
   previewTitle.textContent = ''
   previewMeta.textContent = ''
+  syncAvailableVideoQualities(null)
   previewCard.classList.add('skeleton')
   previewDrawer.classList.add('open')
 }
+
 
 function revealFormatsPanel() {
   clearTimeout(revealControlsTimer)
@@ -347,26 +349,38 @@ window.onSharedUrl = (url) => {
 }
 
 window.onInfoResult = (jsonStr) => {
+  if (isDownloading) return
   try {
     const data = JSON.parse(jsonStr)
     previewCard.classList.remove('skeleton')
-    previewTitle.textContent = data.title || 'Untitled video'
-    previewDuration.textContent = data.duration || ''
+    if (data.title) previewTitle.textContent = data.title
+    if (data.duration) previewDuration.textContent = data.duration
 
     const maxBadge = data.maxQuality ? `Up to ${data.maxQuality}` : null
     const metaParts = [data.uploader, data.platform, maxBadge].filter(Boolean)
-    previewMeta.textContent = metaParts.join(' · ') || 'Ready to download'
+    if (metaParts.length) {
+      previewMeta.textContent = metaParts.join(' · ')
+    }
 
-    if (data.thumbnail) previewThumb.src = data.thumbnail
-    syncAvailableVideoQualities(data.maxHeight || null)
+    if (data.thumbnail && !previewThumb.classList.contains('loaded')) {
+      previewThumb.src = data.thumbnail
+    }
+    if (data.maxHeight) {
+      syncAvailableVideoQualities(data.maxHeight)
+    }
 
     setState('', 'READY')
     setMessage('Select format & quality', '')
-    revealFormatsPanel()
+    if (!controlsDrawer.classList.contains('open')) {
+      revealFormatsPanel()
+    }
   } catch {
-    window.onInfoError('Preview parse failed')
+    if (!controlsDrawer.classList.contains('open')) {
+      window.onInfoError('Preview parse failed')
+    }
   }
 }
+
 
 window.onInfoError = () => {
   previewCard.classList.remove('skeleton')
@@ -381,15 +395,23 @@ window.onInfoError = () => {
 
 window.onDownloadProgress = (pct, line) => {
   if (!isDownloading) return
+  const speedMatch = line ? line.match(/at\s+([0-9.]+[KMG]i?B\/s)/i) : null
   if (pct >= 0) {
     progressTrack.classList.add('determinate')
     progressBar.style.width = `${pct}%`
-    telemetryEl.textContent = `${Math.round(pct)}%`
+    telemetryEl.textContent = speedMatch
+      ? `${Math.round(pct)}% · ${speedMatch[1]}`
+      : `${Math.round(pct)}%`
   }
-  if (/\[Merger\]|\[ExtractAudio\]/i.test(line)) {
-    setMessage('Merging audio & video...')
+  if (/\[ExtractAudio\]/i.test(line)) {
+    setMessage('Converting to MP3...')
+  } else if (/\[Merger\]/i.test(line)) {
+    setMessage('Merging video & audio...')
+  } else if (pct > 0 && pct < 100) {
+    setMessage(selectedFormat === 'mp3' ? 'Downloading audio...' : 'Downloading video...')
   }
 }
+
 
 window.onDownloadSuccess = (fileName) => {
   setLoading(false)
