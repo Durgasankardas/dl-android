@@ -1,12 +1,39 @@
 const isAndroid = typeof window.AndroidBridge !== 'undefined'
 
+// Views & Header
+const downloaderView = document.getElementById('downloader-view')
+const libraryView = document.getElementById('library-view')
+const viewToggleBtn = document.getElementById('view-toggle')
+const viewToggleLabel = document.getElementById('view-toggle-label')
+const libTotalBadge = document.getElementById('lib-total-badge')
+
+const statusDot = document.getElementById('status-dot')
+const statusLabel = document.getElementById('status-label')
+const messageEl = document.getElementById('message')
+const telemetryEl = document.getElementById('telemetry')
+const themeToggle = document.getElementById('theme-toggle')
+const themeIcon = document.getElementById('theme-icon')
+const updateBtn = document.getElementById('update-btn')
+const cookieBtn = document.getElementById('cookie-btn')
+
+// Top Queue Strip
+const queueDrawer = document.getElementById('queue-drawer')
+const queueTitle = document.getElementById('queue-title')
+const queueSub = document.getElementById('queue-sub')
+const queueMetric = document.getElementById('queue-metric')
+const queueMoreBadge = document.getElementById('queue-more-badge')
+const queueExpandBtn = document.getElementById('queue-expand-btn')
+const queueCancelActive = document.getElementById('queue-cancel-active')
+const queueProgressTrack = document.getElementById('queue-progress-track')
+const queueProgressBar = document.getElementById('queue-progress-bar')
+const queuePendingList = document.getElementById('queue-pending-list')
+
+// Downloader Form
 const form = document.getElementById('form')
 const input = document.getElementById('url')
 const inputAction = document.getElementById('input-action')
 const submitBtn = document.getElementById('submit-btn')
 const btnText = submitBtn.querySelector('.btn-text')
-const progressTrack = document.querySelector('.progress-track')
-const progressBar = document.getElementById('progress-bar')
 const platformIcon = document.getElementById('platform-icon')
 
 const previewDrawer = document.getElementById('preview-drawer')
@@ -15,35 +42,62 @@ const previewThumb = document.getElementById('preview-thumb')
 const previewDuration = document.getElementById('preview-duration')
 const previewTitle = document.getElementById('preview-title')
 const previewMeta = document.getElementById('preview-meta')
+const playlistSwitchBtn = document.getElementById('playlist-switch-btn')
 
 const controlsDrawer = document.getElementById('controls-drawer')
-const controlsRow = document.querySelector('.controls-row')
 const formatControl = document.getElementById('format-control')
 const segButtons = document.querySelectorAll('.seg-btn')
-
 const videoQualityGroup = document.getElementById('video-qualities')
 const videoQualityButtons = document.querySelectorAll('[data-vquality]')
 const audioQualityGroup = document.getElementById('audio-qualities')
 const audioQualityButtons = document.querySelectorAll('[data-aquality]')
 
-const statusDot = document.getElementById('status-dot')
-const statusLabel = document.getElementById('status-label')
-const messageEl = document.getElementById('message')
-const telemetryEl = document.getElementById('telemetry')
+// Library Elements
+const libTabs = document.querySelectorAll('.lib-tab')
+const countVideoEl = document.getElementById('count-video')
+const countAudioEl = document.getElementById('count-audio')
+const countPlaylistEl = document.getElementById('count-playlist')
+const playlistBreadcrumb = document.getElementById('playlist-breadcrumb')
+const plBackBtn = document.getElementById('pl-back-btn')
+const plActiveName = document.getElementById('pl-active-name')
+const libraryList = document.getElementById('library-list')
 
-const themeToggle = document.getElementById('theme-toggle')
-const themeIcon = document.getElementById('theme-icon')
-const updateBtn = document.getElementById('update-btn')
+// Audio Mini-Player
+const audioPlayerEl = document.getElementById('audio-player')
+const apToggleBtn = document.getElementById('ap-toggle')
+const apTitleEl = document.getElementById('ap-title')
+const apTimeEl = document.getElementById('ap-time')
+const apSeekEl = document.getElementById('ap-seek')
+const apCloseBtn = document.getElementById('ap-close')
+
+// State
+let activeView = 'downloader'
+let activeLibTab = 'video'
+let openPlaylistId = null
+let libraryItems = []
+let queueJobs = []
+let queueExpanded = false
 
 let selectedFormat = 'mp4'
 let selectedVideoQuality = '1080'
 let selectedAudioQuality = '320'
-let isDownloading = false
+
 let previewTimer = null
 let revealControlsTimer = null
-let lastPreviewUrl = ''
+let lastPreviewKey = ''
+let currentInspect = {
+  url: '',
+  title: '',
+  thumbnail: '',
+  isPlaylist: false,
+  hasPlaylist: false,
+  itemCount: 0
+}
 
-const DEFAULT_HINT = 'Paste or share any video link'
+let playingAudioId = null
+let isSeekingAudio = false
+
+const DEFAULT_HINT = 'Paste or share any video or playlist link'
 const VIDEO_LABELS = { '2160': '4K', '1440': '2K', '1080': '1080p', '720': '720p', '480': '480p' }
 
 const ICONS = {
@@ -57,7 +111,7 @@ const ICONS = {
   video: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="5" width="15" height="14" rx="2"/><path d="M17 10l5-3v10l-5-3z"/></svg>'
 }
 
-// --- 1. Theme ---
+// --- 1. Theme & View Switch ---
 function applyTheme(theme) {
   document.documentElement.setAttribute('data-theme', theme)
   themeIcon.innerHTML = theme === 'dark' ? ICONS.sun : ICONS.moon
@@ -73,6 +127,22 @@ applyTheme(savedTheme)
 themeToggle.addEventListener('click', () => {
   const current = document.documentElement.getAttribute('data-theme')
   applyTheme(current === 'dark' ? 'light' : 'dark')
+})
+
+function switchView(nextView) {
+  activeView = nextView
+  const isLib = activeView === 'library'
+  downloaderView.classList.toggle('hidden', isLib)
+  libraryView.classList.toggle('hidden', !isLib)
+  viewToggleBtn.classList.toggle('active', isLib)
+  viewToggleLabel.textContent = isLib ? 'Download' : 'Library'
+  if (isLib && isAndroid) {
+    window.AndroidBridge.requestLibrary()
+  }
+}
+
+viewToggleBtn.addEventListener('click', () => {
+  switchView(activeView === 'downloader' ? 'library' : 'downloader')
 })
 
 // --- 2. Helpers ---
@@ -108,6 +178,29 @@ function setMessage(text, tone = '') {
   messageEl.textContent = text
 }
 
+function formatSize(bytes) {
+  if (!bytes || bytes <= 0) return ''
+  const mb = bytes / (1024 * 1024)
+  if (mb >= 1024) return `${(mb / 1024).toFixed(1)} GB`
+  if (mb >= 1) return `${mb.toFixed(1)} MB`
+  return `${Math.round(bytes / 1024)} KB`
+}
+
+function formatMs(ms) {
+  const total = Math.max(0, Math.floor((ms || 0) / 1000))
+  const m = Math.floor(total / 60)
+  const s = total % 60
+  return `${m}:${String(s).padStart(2, '0')}`
+}
+
+function escapeHtml(str) {
+  return String(str || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+}
+
 function setVideoQuality(value) {
   selectedVideoQuality = value
   videoQualityButtons.forEach((b) => b.classList.toggle('active', b.dataset.vquality === value))
@@ -138,34 +231,21 @@ function syncAvailableVideoQualities(maxHeight) {
 }
 
 function updateButtonLabel() {
-  if (isDownloading) {
-    btnText.textContent = 'Cancel Download'
-    return
-  }
+  const prefix = currentInspect.isPlaylist
+    ? currentInspect.itemCount > 0
+      ? `Download Playlist (${currentInspect.itemCount})`
+      : 'Download Playlist'
+    : 'Download'
+
   if (selectedFormat === 'mp3') {
-    btnText.textContent = `Download MP3 · ${selectedAudioQuality} kbps`
+    btnText.textContent = `${prefix} · MP3 ${selectedAudioQuality}k`
   } else {
     const qLabel = VIDEO_LABELS[selectedVideoQuality] || `${selectedVideoQuality}p`
-    btnText.textContent = `Download MP4 · ${qLabel}`
+    btnText.textContent = `${prefix} · MP4 ${qLabel}`
   }
 }
 
-function setLoading(active) {
-  isDownloading = active
-  progressTrack.classList.toggle('active', active)
-  if (!active) {
-    progressTrack.classList.remove('determinate')
-    progressBar.style.width = ''
-    telemetryEl.textContent = 'Downloads/dl'
-  }
-  submitBtn.classList.toggle('cancelling', active)
-  controlsRow.classList.toggle('locked', active)
-  input.readOnly = active
-  inputAction.disabled = active
-  updateButtonLabel()
-}
-
-// --- 3. Staged Drawers ---
+// --- 3. Staged Preview & Controls ---
 previewThumb.addEventListener('load', () => previewThumb.classList.add('loaded'))
 previewThumb.addEventListener('error', () => previewThumb.classList.remove('loaded'))
 
@@ -173,10 +253,12 @@ function collapseAll() {
   clearTimeout(previewTimer)
   clearTimeout(revealControlsTimer)
   if (isAndroid) window.AndroidBridge.cancelInfo()
-  lastPreviewUrl = ''
+  lastPreviewKey = ''
+  currentInspect = { url: '', title: '', thumbnail: '', isPlaylist: false, hasPlaylist: false, itemCount: 0 }
   controlsDrawer.classList.remove('open')
   previewDrawer.classList.remove('open')
   previewCard.classList.remove('skeleton')
+  playlistSwitchBtn.classList.add('hidden')
   syncAvailableVideoQualities(null)
 }
 
@@ -188,30 +270,47 @@ function showPreviewSkeleton() {
   previewDuration.textContent = ''
   previewTitle.textContent = ''
   previewMeta.textContent = ''
+  playlistSwitchBtn.classList.add('hidden')
   syncAvailableVideoQualities(null)
   previewCard.classList.add('skeleton')
   previewDrawer.classList.add('open')
 }
-
 
 function revealFormatsPanel() {
   clearTimeout(revealControlsTimer)
   revealControlsTimer = setTimeout(() => {
     updateButtonLabel()
     controlsDrawer.classList.add('open')
-  }, 110)
+  }, 90)
 }
 
-function triggerPreview(url) {
-  if (url === lastPreviewUrl) return
-  lastPreviewUrl = url
+function triggerPreview(url, forcePlaylist = false) {
+  const key = `${url}|${forcePlaylist}`
+  if (key === lastPreviewKey) return
+  lastPreviewKey = key
+  currentInspect = {
+    url,
+    title: '',
+    thumbnail: '',
+    isPlaylist: forcePlaylist,
+    hasPlaylist: false,
+    itemCount: 0
+  }
+
   const platform = detectPlatform(url)
   setState('active', 'INSPECTING')
-  setMessage(platform.name ? `Inspecting ${platform.name}...` : 'Fetching details...', '')
+  setMessage(
+    forcePlaylist
+      ? 'Loading playlist items...'
+      : platform.name
+        ? `Inspecting ${platform.name}...`
+        : 'Fetching details...',
+    ''
+  )
   showPreviewSkeleton()
 
   if (isAndroid) {
-    window.AndroidBridge.getInfo(url)
+    window.AndroidBridge.getInfo(url, forcePlaylist)
   }
 }
 
@@ -219,11 +318,11 @@ function schedulePreview(url, immediate = false) {
   clearTimeout(previewTimer)
   if (!isLikelyUrl(url)) {
     collapseAll()
-    setState('', 'READY')
+    setState(queueJobs.length ? 'active' : '', queueJobs.length ? 'ACTIVE' : 'READY')
     setMessage(DEFAULT_HINT, '')
     return
   }
-  previewTimer = setTimeout(() => triggerPreview(url), immediate ? 40 : 400)
+  previewTimer = setTimeout(() => triggerPreview(url, false), immediate ? 40 : 400)
 }
 
 function syncInputUI(immediate = false) {
@@ -232,17 +331,13 @@ function syncInputUI(immediate = false) {
   platformIcon.innerHTML = platform.icon
   platformIcon.classList.toggle('detected', Boolean(platform.name))
   inputAction.textContent = val ? 'Clear' : 'Paste'
-
-  if (!isDownloading) {
-    schedulePreview(val, immediate)
-  }
+  schedulePreview(val, immediate)
 }
 
 input.addEventListener('input', () => syncInputUI(false))
 input.addEventListener('paste', () => setTimeout(() => syncInputUI(true), 0))
 syncInputUI(false)
 
-// Paste / Clear Button
 inputAction.addEventListener('click', () => {
   if (input.value.trim()) {
     input.value = ''
@@ -261,7 +356,13 @@ inputAction.addEventListener('click', () => {
   }
 })
 
-// Format & Quality Switches
+playlistSwitchBtn.addEventListener('click', () => {
+  const url = input.value.trim()
+  if (!isLikelyUrl(url)) return
+  triggerPreview(url, !currentInspect.isPlaylist)
+})
+
+// Format & Quality Controls
 segButtons.forEach((btn) => {
   btn.addEventListener('click', () => {
     selectedFormat = btn.dataset.format
@@ -288,23 +389,9 @@ audioQualityButtons.forEach((btn) => {
   btn.addEventListener('click', () => setAudioQuality(btn.dataset.aquality))
 })
 
-// Update Engine Button
-updateBtn.addEventListener('click', () => {
-  if (!isAndroid || isDownloading || updateBtn.classList.contains('spinning')) return
-  updateBtn.classList.add('spinning')
-  setState('active', 'UPDATING')
-  setMessage('Updating yt-dlp engine...', '')
-  window.AndroidBridge.updateEngine()
-})
-
-// Download Submit / Cancel
+// Enqueue Download (Non-Blocking: immediately clears dock for next video)
 form.addEventListener('submit', (e) => {
   e.preventDefault()
-
-  if (isDownloading) {
-    if (isAndroid) window.AndroidBridge.cancelDownload()
-    return
-  }
 
   const videoUrl = input.value.trim()
   if (!isLikelyUrl(videoUrl)) {
@@ -314,25 +401,287 @@ form.addEventListener('submit', (e) => {
   }
 
   if (!controlsDrawer.classList.contains('open')) {
-    triggerPreview(videoUrl)
+    triggerPreview(videoUrl, false)
     return
   }
 
   const quality = selectedFormat === 'mp3' ? selectedAudioQuality : selectedVideoQuality
-  setLoading(true)
-  setState('active', 'WORKING')
-  telemetryEl.textContent = '0%'
-  setMessage(selectedFormat === 'mp3' ? 'Extracting MP3...' : 'Downloading video...')
+  const title = currentInspect.title || (currentInspect.isPlaylist ? 'Playlist' : 'Video')
+  const thumb = currentInspect.thumbnail || ''
+  const isPl = Boolean(currentInspect.isPlaylist)
 
   if (isAndroid) {
-    window.AndroidBridge.startDownload(videoUrl, selectedFormat, quality)
+    window.AndroidBridge.enqueueDownload(videoUrl, selectedFormat, quality, title, thumb, isPl)
+  }
+
+  // Immediately reset dock so user can paste another video right away
+  input.value = ''
+  collapseAll()
+  platformIcon.innerHTML = ICONS.link
+  platformIcon.classList.remove('detected')
+  inputAction.textContent = 'Paste'
+  setMessage(isPl ? 'Playlist queued — paste another link anytime' : 'Download started — paste another link anytime', '')
+})
+
+// --- 4. Top Active Queue Strip ---
+queueExpandBtn.addEventListener('click', () => {
+  queueExpanded = !queueExpanded
+  queuePendingList.classList.toggle('hidden', !queueExpanded)
+  queueExpandBtn.textContent = queueExpanded ? '▴' : '▾'
+})
+
+queueCancelActive.addEventListener('click', () => {
+  const active = queueJobs[0]
+  if (active && isAndroid) {
+    window.AndroidBridge.cancelJob(active.id)
   }
 })
 
-// --- 4. Callbacks from Android Native Layer ---
-window.onEngineState = (ready, err) => {
+function renderQueue() {
+  if (!queueJobs.length) {
+    queueDrawer.classList.remove('open')
+    queueExpanded = false
+    queuePendingList.classList.add('hidden')
+    if (statusLabel.textContent === 'ACTIVE') {
+      setState('', 'READY')
+    }
+    return
+  }
+
+  queueDrawer.classList.add('open')
+  setState('active', 'ACTIVE')
+
+  const active = queueJobs[0]
+  const pending = queueJobs.slice(1)
+
+  queueTitle.textContent = active.title || 'Downloading...'
+  queueSub.textContent = active.stage || 'Starting...'
+
+  if (active.progress >= 0) {
+    queueProgressTrack.classList.add('determinate')
+    queueProgressBar.style.width = `${Math.round(active.progress)}%`
+    queueMetric.textContent = active.speed
+      ? `${Math.round(active.progress)}% · ${active.speed}`
+      : `${Math.round(active.progress)}%`
+  } else {
+    queueProgressTrack.classList.remove('determinate')
+    queueProgressBar.style.width = ''
+    queueMetric.textContent = active.speed || '...'
+  }
+
+  if (pending.length > 0) {
+    queueMoreBadge.textContent = `+${pending.length}`
+    queueMoreBadge.classList.remove('hidden')
+    queueExpandBtn.classList.remove('hidden')
+    queueExpandBtn.textContent = queueExpanded ? '▴' : '▾'
+    queuePendingList.classList.toggle('hidden', !queueExpanded)
+
+    queuePendingList.innerHTML = pending
+      .map(
+        (j) => `
+          <div class="pending-row">
+            <span class="pending-name">${j.isPlaylist ? 'Playlist · ' : ''}${escapeHtml(j.title)}</span>
+            <button class="mini-btn danger" type="button" data-cancel-id="${j.id}">✕</button>
+          </div>
+        `
+      )
+      .join('')
+  } else {
+    queueMoreBadge.classList.add('hidden')
+    queueExpandBtn.classList.add('hidden')
+    queuePendingList.classList.add('hidden')
+    queueExpanded = false
+  }
+}
+
+queuePendingList.addEventListener('click', (e) => {
+  const btn = e.target.closest('[data-cancel-id]')
+  if (btn && isAndroid) {
+    window.AndroidBridge.cancelJob(btn.dataset.cancelId)
+  }
+})
+
+// --- 5. Library Rendering (Videos / Audio / Playlists) ---
+libTabs.forEach((tab) => {
+  tab.addEventListener('click', () => {
+    activeLibTab = tab.dataset.tab
+    openPlaylistId = null
+    libTabs.forEach((t) => t.classList.toggle('active', t === tab))
+    renderLibrary()
+  })
+})
+
+plBackBtn.addEventListener('click', () => {
+  openPlaylistId = null
+  renderLibrary()
+})
+
+function renderLibrary() {
+  const videos = libraryItems.filter((i) => i.category === 'video')
+  const audios = libraryItems.filter((i) => i.category === 'audio')
+  const playlistEntries = libraryItems.filter((i) => i.category === 'playlist')
+
+  // Group playlists by playlistId
+  const plMap = new Map()
+  playlistEntries.forEach((item) => {
+    const pid = item.playlistId || 'default_pl'
+    if (!plMap.has(pid)) {
+      plMap.set(pid, {
+        id: pid,
+        title: item.playlistTitle || 'Playlist',
+        items: []
+      })
+    }
+    plMap.get(pid).items.push(item)
+  })
+  const playlists = Array.from(plMap.values())
+
+  libTotalBadge.textContent = String(libraryItems.length)
+  countVideoEl.textContent = String(videos.length)
+  countAudioEl.textContent = String(audios.length)
+  countPlaylistEl.textContent = String(playlists.length)
+
+  playlistBreadcrumb.classList.add('hidden')
+
+  if (activeLibTab === 'playlist' && !openPlaylistId) {
+    if (!playlists.length) {
+      libraryList.innerHTML = '<p class="lib-empty">No downloaded playlists yet.</p>'
+      return
+    }
+    libraryList.innerHTML = playlists
+      .map(
+        (pl) => `
+          <div class="media-row folder-row" data-open-pl="${escapeHtml(pl.id)}">
+            <div class="folder-icon">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z" />
+              </svg>
+            </div>
+            <div class="media-body">
+              <p class="media-title">${escapeHtml(pl.title)}</p>
+              <p class="media-sub">${pl.items.length} ${pl.items.length === 1 ? 'file' : 'files'} · Tap to open</p>
+            </div>
+            <span class="mini-btn">›</span>
+          </div>
+        `
+      )
+      .join('')
+    return
+  }
+
+  let listToShow = []
+  if (activeLibTab === 'video') listToShow = videos
+  else if (activeLibTab === 'audio') listToShow = audios
+  else if (activeLibTab === 'playlist' && openPlaylistId) {
+    const pl = plMap.get(openPlaylistId)
+    if (!pl) {
+      openPlaylistId = null
+      renderLibrary()
+      return
+    }
+    playlistBreadcrumb.classList.remove('hidden')
+    plActiveName.textContent = `${pl.title} (${pl.items.length})`
+    listToShow = pl.items
+  }
+
+  if (!listToShow.length) {
+    const emptyLabel = activeLibTab === 'audio' ? 'No downloaded audio yet.' : 'No downloaded videos yet.'
+    libraryList.innerHTML = `<p class="lib-empty">${emptyLabel}</p>`
+    return
+  }
+
+  libraryList.innerHTML = listToShow
+    .map((item) => {
+      const isPlayingThis = playingAudioId === item.id
+      const subParts = [
+        item.format ? item.format.toUpperCase() : '',
+        item.quality || '',
+        formatSize(item.sizeBytes)
+      ].filter(Boolean)
+
+      const thumbHtml = item.thumbnail
+        ? `<img src="${escapeHtml(item.thumbnail)}" alt="" referrerpolicy="no-referrer" />`
+        : item.format === 'mp3'
+          ? '♪'
+          : '▶'
+
+      return `
+        <div class="media-row">
+          <div class="media-thumb">${thumbHtml}</div>
+          <div class="media-body">
+            <p class="media-title">${escapeHtml(item.title)}</p>
+            <p class="media-sub">${escapeHtml(subParts.join(' · '))}</p>
+          </div>
+          <div class="media-actions">
+            <button class="play-chip ${isPlayingThis ? 'playing' : ''}" type="button" data-play-id="${item.id}">
+              ${isPlayingThis ? 'Playing' : 'Play'}
+            </button>
+            <button class="mini-btn danger" type="button" data-del-id="${item.id}" title="Delete">✕</button>
+          </div>
+        </div>
+      `
+    })
+    .join('')
+}
+
+libraryList.addEventListener('click', (e) => {
+  const plRow = e.target.closest('[data-open-pl]')
+  if (plRow) {
+    openPlaylistId = plRow.dataset.openPl
+    renderLibrary()
+    return
+  }
+
+  const playBtn = e.target.closest('[data-play-id]')
+  if (playBtn && isAndroid) {
+    window.AndroidBridge.playMedia(playBtn.dataset.playId)
+    return
+  }
+
+  const delBtn = e.target.closest('[data-del-id]')
+  if (delBtn && isAndroid) {
+    window.AndroidBridge.deleteLibraryItem(delBtn.dataset.delId)
+  }
+})
+
+// --- 6. Audio Mini-Player Controls ---
+apToggleBtn.addEventListener('click', () => {
+  if (isAndroid) window.AndroidBridge.toggleAudioPause()
+})
+
+apCloseBtn.addEventListener('click', () => {
+  if (isAndroid) window.AndroidBridge.stopAudio()
+})
+
+apSeekEl.addEventListener('input', () => {
+  isSeekingAudio = true
+})
+
+apSeekEl.addEventListener('change', () => {
+  isSeekingAudio = false
+  if (isAndroid) window.AndroidBridge.seekAudio(Number(apSeekEl.value))
+})
+
+// --- 7. Topbar Buttons ---
+if (cookieBtn) {
+  cookieBtn.addEventListener('click', () => {
+    if (isAndroid) window.AndroidBridge.openYouTubeLogin()
+  })
+}
+
+updateBtn.addEventListener('click', () => {
+  if (!isAndroid || updateBtn.classList.contains('spinning')) return
+  updateBtn.classList.add('spinning')
+  setState('active', 'UPDATING')
+  setMessage('Updating yt-dlp engine...', '')
+  window.AndroidBridge.updateEngine()
+})
+
+// --- 8. Native Android Callbacks ---
+window.onEngineState = (ready, err, turbo) => {
   if (ready) {
-    if (!isDownloading && !lastPreviewUrl) {
+    telemetryEl.textContent = turbo ? 'Turbo · Downloads/dl' : 'Downloads/dl'
+    if (!queueJobs.length && !lastPreviewKey) {
       setState('', 'READY')
       setMessage(DEFAULT_HINT, '')
     }
@@ -342,35 +691,65 @@ window.onEngineState = (ready, err) => {
   }
 }
 
+window.onCookieState = (connected, msg) => {
+  if (cookieBtn) cookieBtn.classList.toggle('connected', Boolean(connected))
+  if (msg) {
+    setState(connected ? 'success' : '', connected ? 'LINKED' : 'READY')
+    setMessage(msg, connected ? 'success' : '')
+  }
+}
+
 window.onSharedUrl = (url) => {
-  if (!url || isDownloading) return
+  if (!url) return
+  switchView('downloader')
   input.value = url
   syncInputUI(true)
 }
 
 window.onInfoResult = (jsonStr) => {
-  if (isDownloading) return
   try {
     const data = JSON.parse(jsonStr)
     previewCard.classList.remove('skeleton')
-    if (data.title) previewTitle.textContent = data.title
+
+    if (data.title) {
+      previewTitle.textContent = data.title
+      currentInspect.title = data.title
+    }
     if (data.duration) previewDuration.textContent = data.duration
+    if (data.thumbnail) {
+      currentInspect.thumbnail = data.thumbnail
+      if (!previewThumb.classList.contains('loaded')) {
+        previewThumb.src = data.thumbnail
+      }
+    }
+
+    currentInspect.isPlaylist = Boolean(data.isPlaylist)
+    currentInspect.hasPlaylist = Boolean(data.hasPlaylist)
+    currentInspect.itemCount = Number(data.itemCount || 0)
 
     const maxBadge = data.maxQuality ? `Up to ${data.maxQuality}` : null
     const metaParts = [data.uploader, data.platform, maxBadge].filter(Boolean)
-    if (metaParts.length) {
-      previewMeta.textContent = metaParts.join(' · ')
-    }
+    if (metaParts.length) previewMeta.textContent = metaParts.join(' · ')
 
-    if (data.thumbnail && !previewThumb.classList.contains('loaded')) {
-      previewThumb.src = data.thumbnail
-    }
-    if (data.maxHeight) {
+    if (data.maxHeight && !currentInspect.isPlaylist) {
       syncAvailableVideoQualities(data.maxHeight)
+    } else {
+      syncAvailableVideoQualities(null)
     }
 
-    setState('', 'READY')
-    setMessage('Select format & quality', '')
+    // Show switch button if link contains both a video and a playlist
+    if (currentInspect.hasPlaylist && !/\/playlist/i.test(input.value)) {
+      playlistSwitchBtn.textContent = currentInspect.isPlaylist
+        ? 'Switch to single video'
+        : 'Download full playlist'
+      playlistSwitchBtn.classList.remove('hidden')
+    } else {
+      playlistSwitchBtn.classList.add('hidden')
+    }
+
+    setState(queueJobs.length ? 'active' : '', queueJobs.length ? 'ACTIVE' : 'READY')
+    setMessage(currentInspect.isPlaylist ? 'Playlist ready — choose format' : 'Select format & quality', '')
+    updateButtonLabel()
     if (!controlsDrawer.classList.contains('open')) {
       revealFormatsPanel()
     }
@@ -381,82 +760,78 @@ window.onInfoResult = (jsonStr) => {
   }
 }
 
-
 window.onInfoError = () => {
   previewCard.classList.remove('skeleton')
-  previewTitle.textContent = 'Video link ready'
+  previewTitle.textContent = 'Link ready'
   previewMeta.textContent = 'Preview unavailable · You can still download'
   previewDuration.textContent = ''
   syncAvailableVideoQualities(null)
-  setState('', 'READY')
+  setState(queueJobs.length ? 'active' : '', queueJobs.length ? 'ACTIVE' : 'READY')
   setMessage('Preview unavailable — choose format', '')
   revealFormatsPanel()
 }
 
-window.onDownloadProgress = (pct, line) => {
-  if (!isDownloading) return
-  const speedMatch = line ? line.match(/at\s+([0-9.]+[KMG]i?B\/s)/i) : null
-  if (pct >= 0) {
-    progressTrack.classList.add('determinate')
-    progressBar.style.width = `${pct}%`
-    telemetryEl.textContent = speedMatch
-      ? `${Math.round(pct)}% · ${speedMatch[1]}`
-      : `${Math.round(pct)}%`
+window.onQueueUpdate = (jsonStr) => {
+  try {
+    queueJobs = JSON.parse(jsonStr) || []
+  } catch {
+    queueJobs = []
   }
-  if (/\[ExtractAudio\]/i.test(line)) {
-    setMessage('Converting to MP3...')
-  } else if (/\[Merger\]/i.test(line)) {
-    setMessage('Merging video & audio...')
-  } else if (pct > 0 && pct < 100) {
-    setMessage(selectedFormat === 'mp3' ? 'Downloading audio...' : 'Downloading video...')
+  renderQueue()
+}
+
+window.onLibraryUpdate = (jsonStr) => {
+  try {
+    libraryItems = JSON.parse(jsonStr) || []
+  } catch {
+    libraryItems = []
   }
+  renderLibrary()
 }
 
+window.onAudioState = (jsonStr) => {
+  if (!jsonStr) {
+    playingAudioId = null
+    audioPlayerEl.classList.add('hidden')
+    document.body.classList.remove('has-audio-bar')
+    renderLibrary()
+    return
+  }
 
-window.onDownloadSuccess = (fileName) => {
-  setLoading(false)
-  setState('success', 'SAVED')
-  setMessage(`Saved in Downloads/dl: ${fileName}`, 'success')
-  input.value = ''
-  collapseAll()
-  platformIcon.innerHTML = ICONS.link
-  platformIcon.classList.remove('detected')
-  inputAction.textContent = 'Paste'
+  try {
+    const state = JSON.parse(jsonStr)
+    const prevId = playingAudioId
+    playingAudioId = state.id
+    audioPlayerEl.classList.remove('hidden')
+    document.body.classList.add('has-audio-bar')
+
+    apTitleEl.textContent = state.title || 'Audio'
+    apToggleBtn.textContent = state.playing ? '❚❚' : '▶'
+    apTimeEl.textContent = `${formatMs(state.position)} / ${formatMs(state.duration)}`
+
+    if (!isSeekingAudio && state.duration > 0) {
+      apSeekEl.max = String(state.duration)
+      apSeekEl.value = String(state.position)
+    }
+
+    if (prevId !== playingAudioId) renderLibrary()
+  } catch {}
 }
 
-window.onDownloadError = (err) => {
-  setLoading(false)
-  setState('error', 'ERROR')
-  setMessage(err || 'Download failed.', 'error')
-}
-
-window.onDownloadCancelled = () => {
-  setLoading(false)
-  setState('', 'READY')
-  setMessage('Download cancelled.', '')
+window.onToast = (msg, tone) => {
+  if (tone === 'error') {
+    setState('error', 'ERROR')
+    setMessage(msg, 'error')
+  } else if (tone === 'success') {
+    setState('success', 'SAVED')
+    setMessage(msg, 'success')
+  } else {
+    setMessage(msg, '')
+  }
 }
 
 window.onUpdateResult = (ok, msg) => {
   updateBtn.classList.remove('spinning')
   setState(ok ? 'success' : 'error', ok ? 'UPDATED' : 'ERROR')
   setMessage(msg, ok ? 'success' : 'error')
-}
-
-const cookieBtn = document.getElementById('cookie-btn')
-
-if (cookieBtn) {
-  cookieBtn.addEventListener('click', () => {
-    if (!isAndroid || isDownloading) return
-    window.AndroidBridge.openYouTubeLogin()
-  })
-}
-
-window.onCookieState = (connected, msg) => {
-  if (cookieBtn) {
-    cookieBtn.classList.toggle('connected', Boolean(connected))
-  }
-  if (msg) {
-    setState(connected ? 'success' : '', connected ? 'LINKED' : 'READY')
-    setMessage(msg, connected ? 'success' : '')
-  }
 }

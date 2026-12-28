@@ -8,6 +8,7 @@
 </head>
 <body>
   <main class="shell">
+    <!-- Top Header -->
     <header class="topbar">
       <div class="brand-wrap">
         <span class="brand">dl<span class="dot">.</span></span>
@@ -18,7 +19,20 @@
       </div>
 
       <div class="topbar-actions">
-                <button
+        <button
+          id="view-toggle"
+          class="lib-pill"
+          type="button"
+          aria-label="Open library"
+        >
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z" />
+          </svg>
+          <span id="view-toggle-label">Library</span>
+          <span id="lib-total-badge" class="count-chip">0</span>
+        </button>
+
+        <button
           id="cookie-btn"
           class="icon-btn"
           type="button"
@@ -68,101 +82,157 @@
       </div>
     </header>
 
-    <section class="dock">
-      <form id="form" novalidate>
-        <div class="input-well">
-          <span id="platform-icon" class="platform-icon" aria-hidden="true"></span>
-
-          <input
-            id="url"
-            type="url"
-            placeholder="Paste video URL..."
-            required
-            autocomplete="off"
-            spellcheck="false"
-          />
-
-          <button id="input-action" class="ghost-action" type="button">Paste</button>
-        </div>
-
-        <div id="preview-drawer" class="drawer" aria-live="polite">
-          <div class="drawer-inner">
-            <div id="preview-card" class="preview-card">
-              <div class="thumb-frame">
-                <img id="preview-thumb" alt="" referrerpolicy="no-referrer" />
-                <div class="thumb-fallback" aria-hidden="true">
-                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
-                    <rect x="2" y="5" width="15" height="14" rx="2" />
-                    <path d="M17 10l5-3v10l-5-3z" />
-                  </svg>
-                </div>
-                <span id="preview-duration" class="duration-chip"></span>
+    <!-- Active Background Downloading Strip (Always Visible on Top While Running) -->
+    <div id="queue-drawer" class="drawer queue-drawer">
+      <div class="drawer-inner">
+        <section class="queue-strip">
+          <div class="queue-head">
+            <div class="queue-info">
+              <div class="queue-title-row">
+                <span class="queue-dot"></span>
+                <p id="queue-title" class="queue-title">Downloading...</p>
+                <span id="queue-more-badge" class="queue-more hidden">+0</span>
               </div>
+              <p id="queue-sub" class="queue-sub">Starting...</p>
+            </div>
 
-              <div class="preview-info">
-                <p id="preview-title" class="preview-title"></p>
-                <p id="preview-meta" class="preview-meta"></p>
-              </div>
+            <div class="queue-actions">
+              <span id="queue-metric" class="queue-metric">0%</span>
+              <button id="queue-expand-btn" class="mini-btn hidden" type="button" title="View queue">▾</button>
+              <button id="queue-cancel-active" class="mini-btn danger" type="button" title="Cancel download">✕</button>
             </div>
           </div>
-        </div>
 
-        <div id="controls-drawer" class="drawer">
-          <div class="drawer-inner">
-            <div class="controls-panel">
-              <div class="controls-row">
-                <div
-                  id="format-control"
-                  class="segmented"
-                  data-active="mp4"
-                  role="radiogroup"
-                  aria-label="Output format"
-                >
-                  <span class="seg-thumb" aria-hidden="true"></span>
-                  <button type="button" class="seg-btn active" data-format="mp4" aria-checked="true">
-                    MP4
-                  </button>
-                  <button type="button" class="seg-btn" data-format="mp3" aria-checked="false">
-                    MP3
-                  </button>
-                </div>
-
-                <div
-                  id="video-qualities"
-                  class="quality-pills"
-                  role="radiogroup"
-                  aria-label="Video quality"
-                >
-                  <button type="button" class="q-btn" data-vquality="2160">4K</button>
-                  <button type="button" class="q-btn" data-vquality="1440">2K</button>
-                  <button type="button" class="q-btn active" data-vquality="1080">1080p</button>
-                  <button type="button" class="q-btn" data-vquality="720">720p</button>
-                  <button type="button" class="q-btn" data-vquality="480">480p</button>
-                </div>
-
-                <div
-                  id="audio-qualities"
-                  class="quality-pills hidden"
-                  role="radiogroup"
-                  aria-label="Audio bitrate"
-                >
-                  <button type="button" class="q-btn active" data-aquality="320">320k</button>
-                  <button type="button" class="q-btn" data-aquality="192">192k</button>
-                  <button type="button" class="q-btn" data-aquality="128">128k</button>
-                </div>
-              </div>
-
-              <button id="submit-btn" class="primary-btn" type="submit">
-                <span class="btn-text">Download MP4 · 1080p</span>
-              </button>
-            </div>
+          <div id="queue-progress-track" class="queue-progress-track">
+            <div id="queue-progress-bar" class="queue-progress-bar"></div>
           </div>
-        </div>
-      </form>
 
-      <div class="progress-track" aria-hidden="true">
-        <div id="progress-bar" class="progress-bar"></div>
+          <div id="queue-pending-list" class="queue-pending-list hidden"></div>
+        </section>
       </div>
+    </div>
+
+    <!-- VIEW 1: Downloader Dock -->
+    <div id="downloader-view">
+      <section class="dock">
+        <form id="form" novalidate>
+          <div class="input-well">
+            <span id="platform-icon" class="platform-icon" aria-hidden="true"></span>
+
+            <input
+              id="url"
+              type="url"
+              placeholder="Paste video or playlist URL..."
+              required
+              autocomplete="off"
+              spellcheck="false"
+            />
+
+            <button id="input-action" class="ghost-action" type="button">Paste</button>
+          </div>
+
+          <!-- Preview Card -->
+          <div id="preview-drawer" class="drawer" aria-live="polite">
+            <div class="drawer-inner">
+              <div id="preview-card" class="preview-card">
+                <div class="thumb-frame">
+                  <img id="preview-thumb" alt="" referrerpolicy="no-referrer" />
+                  <div class="thumb-fallback" aria-hidden="true">
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+                      <rect x="2" y="5" width="15" height="14" rx="2" />
+                      <path d="M17 10l5-3v10l-5-3z" />
+                    </svg>
+                  </div>
+                  <span id="preview-duration" class="duration-chip"></span>
+                </div>
+
+                <div class="preview-info">
+                  <p id="preview-title" class="preview-title"></p>
+                  <p id="preview-meta" class="preview-meta"></p>
+                  <button id="playlist-switch-btn" class="inline-chip hidden" type="button">
+                    Download full playlist
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Format & Quality Controls -->
+          <div id="controls-drawer" class="drawer">
+            <div class="drawer-inner">
+              <div class="controls-panel">
+                <div class="controls-row">
+                  <div
+                    id="format-control"
+                    class="segmented"
+                    data-active="mp4"
+                    role="radiogroup"
+                    aria-label="Output format"
+                  >
+                    <span class="seg-thumb" aria-hidden="true"></span>
+                    <button type="button" class="seg-btn active" data-format="mp4" aria-checked="true">
+                      MP4
+                    </button>
+                    <button type="button" class="seg-btn" data-format="mp3" aria-checked="false">
+                      MP3
+                    </button>
+                  </div>
+
+                  <div
+                    id="video-qualities"
+                    class="quality-pills"
+                    role="radiogroup"
+                    aria-label="Video quality"
+                  >
+                    <button type="button" class="q-btn" data-vquality="2160">4K</button>
+                    <button type="button" class="q-btn" data-vquality="1440">2K</button>
+                    <button type="button" class="q-btn active" data-vquality="1080">1080p</button>
+                    <button type="button" class="q-btn" data-vquality="720">720p</button>
+                    <button type="button" class="q-btn" data-vquality="480">480p</button>
+                  </div>
+
+                  <div
+                    id="audio-qualities"
+                    class="quality-pills hidden"
+                    role="radiogroup"
+                    aria-label="Audio bitrate"
+                  >
+                    <button type="button" class="q-btn active" data-aquality="320">320k</button>
+                    <button type="button" class="q-btn" data-aquality="192">192k</button>
+                    <button type="button" class="q-btn" data-aquality="128">128k</button>
+                  </div>
+                </div>
+
+                <button id="submit-btn" class="primary-btn" type="submit">
+                  <span class="btn-text">Download MP4 · 1080p</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </form>
+      </section>
+    </div>
+
+    <!-- VIEW 2: Categorized Library (Videos / Audio / Playlists) -->
+    <section id="library-view" class="dock library-dock hidden">
+      <div class="lib-tabs" role="tablist">
+        <button type="button" class="lib-tab active" data-tab="video">
+          Videos <span id="count-video" class="tab-count">0</span>
+        </button>
+        <button type="button" class="lib-tab" data-tab="audio">
+          Audio <span id="count-audio" class="tab-count">0</span>
+        </button>
+        <button type="button" class="lib-tab" data-tab="playlist">
+          Playlists <span id="count-playlist" class="tab-count">0</span>
+        </button>
+      </div>
+
+      <div id="playlist-breadcrumb" class="pl-breadcrumb hidden">
+        <button id="pl-back-btn" class="ghost-back" type="button">← All Playlists</button>
+        <span id="pl-active-name" class="pl-active-name"></span>
+      </div>
+
+      <div id="library-list" class="lib-list"></div>
     </section>
 
     <footer class="meta-bar">
@@ -170,6 +240,19 @@
       <div id="telemetry" class="telemetry">Downloads/dl</div>
     </footer>
   </main>
+
+  <!-- Minimal Docked Audio Mini-Player -->
+  <aside id="audio-player" class="audio-player hidden" aria-label="Audio player">
+    <div class="ap-top">
+      <button id="ap-toggle" class="ap-play-btn" type="button" aria-label="Play or pause">❚❚</button>
+      <div class="ap-meta">
+        <p id="ap-title" class="ap-title"></p>
+        <p id="ap-time" class="ap-time">0:00 / 0:00</p>
+      </div>
+      <button id="ap-close" class="mini-btn" type="button" aria-label="Close player">✕</button>
+    </div>
+    <input id="ap-seek" class="ap-seek" type="range" min="0" max="100" value="0" />
+  </aside>
 
   <script src="app.js"></script>
 </body>

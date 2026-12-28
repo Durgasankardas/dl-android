@@ -3,7 +3,9 @@ package com.dl.app
 import android.annotation.SuppressLint
 import android.content.Intent
 import android.graphics.Color
+import android.net.Uri
 import android.os.Bundle
+import android.text.TextUtils
 import android.view.Gravity
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
@@ -14,7 +16,9 @@ import android.webkit.WebViewClient
 import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.LinearLayout
+import android.widget.MediaController
 import android.widget.TextView
+import android.widget.VideoView
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.WindowCompat
 import org.json.JSONObject
@@ -28,6 +32,10 @@ class MainActivity : AppCompatActivity() {
 
     private var loginOverlay: LinearLayout? = null
     private var loginWebView: WebView? = null
+
+    private var videoOverlay: LinearLayout? = null
+    private var activeVideoView: VideoView? = null
+
     private var pageLoaded = false
     private var pendingSharedUrl: String? = null
 
@@ -62,6 +70,9 @@ class MainActivity : AppCompatActivity() {
             },
             onOpenLogin = {
                 runOnUiThread { showLoginOverlay() }
+            },
+            onPlayVideo = { title, uriStr, mime ->
+                runOnUiThread { showVideoOverlay(title, uriStr, mime) }
             }
         )
 
@@ -72,6 +83,8 @@ class MainActivity : AppCompatActivity() {
                 pageLoaded = true
                 bridge.notifyEngineState()
                 bridge.notifyCookieState()
+                bridge.notifyQueueState()
+                bridge.notifyLibraryState()
                 pendingSharedUrl?.let { shared ->
                     dispatchSharedUrl(shared)
                     pendingSharedUrl = null
@@ -81,6 +94,113 @@ class MainActivity : AppCompatActivity() {
 
         extractSharedUrl(intent)?.let { pendingSharedUrl = it }
         webView.loadUrl("file:///android_asset/www/index.html")
+    }
+
+    private fun showVideoOverlay(title: String, uriStr: String, mime: String) {
+        closeVideoOverlay()
+        bridge.stopAudio()
+
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(Color.parseColor("#0A0C0F"))
+            isClickable = true
+            isFocusable = true
+        }
+
+        val bar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setBackgroundColor(Color.parseColor("#14171C"))
+            setPadding(dp(14), dp(10), dp(10), dp(10))
+        }
+
+        val titleView = TextView(this).apply {
+            text = title
+            setTextColor(Color.parseColor("#F1F3F5"))
+            textSize = 14f
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            layoutParams = LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f)
+        }
+
+        val extBtn = Button(this).apply {
+            text = "External"
+            textSize = 12f
+            isAllCaps = false
+            setTextColor(Color.parseColor("#38BDF8"))
+            setBackgroundColor(Color.TRANSPARENT)
+            setOnClickListener {
+                closeVideoOverlay()
+                openExternalMedia(uriStr, mime)
+            }
+        }
+
+        val closeBtn = Button(this).apply {
+            text = "✕"
+            textSize = 14f
+            setTextColor(Color.parseColor("#8B94A3"))
+            setBackgroundColor(Color.TRANSPARENT)
+            setOnClickListener { closeVideoOverlay() }
+        }
+
+        bar.addView(titleView)
+        bar.addView(extBtn)
+        bar.addView(closeBtn)
+
+        val videoHolder = FrameLayout(this).apply {
+            layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f)
+            setBackgroundColor(Color.BLACK)
+        }
+
+        val videoView = VideoView(this).apply {
+            layoutParams = FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT, Gravity.CENTER)
+        }
+
+        val controller = MediaController(this)
+        controller.setAnchorView(videoHolder)
+        videoView.setMediaController(controller)
+
+        videoView.setOnPreparedListener { mp ->
+            mp.isLooping = false
+            videoView.start()
+        }
+
+        videoView.setOnErrorListener { _, _, _ ->
+            closeVideoOverlay()
+            openExternalMedia(uriStr, mime)
+            true
+        }
+
+        videoView.setVideoURI(Uri.parse(uriStr))
+        videoHolder.addView(videoView)
+
+        container.addView(bar, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        container.addView(videoHolder)
+
+        videoOverlay = container
+        activeVideoView = videoView
+        rootLayout.addView(container, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+    }
+
+    private fun closeVideoOverlay() {
+        activeVideoView?.apply {
+            try {
+                stopPlayback()
+            } catch (_: Exception) {}
+        }
+        activeVideoView = null
+        videoOverlay?.let { rootLayout.removeView(it) }
+        videoOverlay = null
+    }
+
+    private fun openExternalMedia(uriStr: String, mime: String) {
+        try {
+            val intent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(Uri.parse(uriStr), mime)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            startActivity(Intent.createChooser(intent, "Play with"))
+        } catch (_: Exception) {}
     }
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -151,7 +271,6 @@ class MainActivity : AppCompatActivity() {
             settings.apply {
                 javaScriptEnabled = true
                 domStorageEnabled = true
-                // Remove "; wv" so Google Sign-In doesn't block WebView
                 userAgentString = userAgentString.replace("; wv", "")
             }
             val cm = CookieManager.getInstance()
@@ -225,6 +344,10 @@ class MainActivity : AppCompatActivity() {
 
     @Suppress("DEPRECATION")
     override fun onBackPressed() {
+        if (videoOverlay != null) {
+            closeVideoOverlay()
+            return
+        }
         val auth = loginWebView
         if (loginOverlay != null) {
             if (auth != null && auth.canGoBack()) {
@@ -264,6 +387,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        closeVideoOverlay()
         closeLoginOverlay()
         bridge.shutdown()
         super.onDestroy()
