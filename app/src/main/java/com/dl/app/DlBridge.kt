@@ -83,6 +83,24 @@ class DlBridge(
         return if (file.exists() && file.length() > 40) file else null
     }
 
+    private fun getQuickJsPath(): String? {
+        val qjs = File(context.applicationInfo.nativeLibraryDir, "libqjs.so")
+        return if (qjs.exists()) qjs.absolutePath else null
+    }
+
+    private fun getCacheDirPath(): String {
+        val dir = File(context.cacheDir, "ytdlp-cache").apply { mkdirs() }
+        return dir.absolutePath
+    }
+
+    private fun YoutubeDLRequest.applyJsRuntimeAndCache() {
+        addOption("--cache-dir", getCacheDirPath())
+        getQuickJsPath()?.let { qjsPath ->
+            addOption("--js-runtimes", "quickjs:$qjsPath")
+            addOption("--remote-components", "ejs:github")
+        }
+    }
+
     private fun isYouTubeUrl(url: String): Boolean =
         url.contains("youtube.com", ignoreCase = true) || url.contains("youtu.be", ignoreCase = true)
 
@@ -150,10 +168,9 @@ class DlBridge(
                     addOption("--skip-download")
                     addOption("--dump-json")
                     addOption("--no-warnings")
+                    applyJsRuntimeAndCache()
                     if (cookies != null) {
                         addOption("--cookies", cookies.absolutePath)
-                    } else if (isYouTubeUrl(url)) {
-                        addOption("--extractor-args", "youtube:player_client=android_vr")
                     }
                 }
 
@@ -231,43 +248,6 @@ class DlBridge(
         } catch (_: Exception) {}
     }
 
-    private fun buildDownloadRequest(
-        url: String,
-        safeFormat: String,
-        quality: String,
-        outputTemplate: String,
-        cookies: File?,
-        playerClient: String?
-    ): YoutubeDLRequest {
-        return YoutubeDLRequest(url).apply {
-            addOption("--no-playlist")
-            addOption("--restrict-filenames")
-            addOption("-N", "4")
-            addOption("--newline")
-
-            if (cookies != null) {
-                addOption("--cookies", cookies.absolutePath)
-            } else if (!playerClient.isNullOrBlank()) {
-                addOption("--extractor-args", "youtube:player_client=$playerClient")
-            }
-
-            if (safeFormat == "mp3") {
-                val bitrate = audioBitrateMap[quality] ?: "320K"
-                addOption("-x")
-                addOption("--audio-format", "mp3")
-                addOption("--audio-quality", bitrate)
-            } else {
-                val sort = videoSortMap[quality] ?: videoSortMap["1080"]!!
-                addOption("-f", "bv*+ba/b")
-                addOption("-S", sort)
-                addOption("--merge-output-format", "mp4")
-                addOption("--postprocessor-args", "Merger+ffmpeg_o:-c:v copy -c:a aac")
-            }
-
-            addOption("-o", outputTemplate)
-        }
-    }
-
     @JavascriptInterface
     fun startDownload(url: String, format: String, quality: String) {
         cancelDownload()
@@ -284,42 +264,46 @@ class DlBridge(
 
             try {
                 val outputTemplate = File(tempDir, "%(title).80s.%(ext)s").absolutePath
-                val yt = isYouTubeUrl(url)
-                val cookies = if (yt) getCookiesFile() else null
+                val cookies = if (isYouTubeUrl(url)) getCookiesFile() else null
 
-                val clientsToTry: List<String?> = when {
-                    !yt || cookies != null -> listOf(null)
-                    else -> listOf("android_vr", "tv")
+                val request = YoutubeDLRequest(url).apply {
+                    addOption("--no-playlist")
+                    addOption("--restrict-filenames")
+                    addOption("-N", "4")
+                    addOption("--newline")
+                    applyJsRuntimeAndCache()
+
+                    if (cookies != null) {
+                        addOption("--cookies", cookies.absolutePath)
+                    }
+
+                    if (safeFormat == "mp3") {
+                        val bitrate = audioBitrateMap[quality] ?: "320K"
+                        addOption("-f", "ba/b")
+                        addOption("-x")
+                        addOption("--audio-format", "mp3")
+                        addOption("--audio-quality", bitrate)
+                    } else {
+                        val sort = videoSortMap[quality] ?: videoSortMap["1080"]!!
+                        addOption("-f", "bv*+ba/b")
+                        addOption("-S", sort)
+                        addOption("--merge-output-format", "mp4")
+                        addOption("--postprocessor-args", "Merger+ffmpeg_o:-c:v copy -c:a aac")
+                    }
+
+                    addOption("-o", outputTemplate)
                 }
 
-                var lastError: Exception? = null
-                var succeeded = false
-
-                for (client in clientsToTry) {
-                    if (dlCancelled) break
-                    try {
-                        val req = buildDownloadRequest(url, safeFormat, quality, outputTemplate, cookies, client)
-                        YoutubeDL.getInstance().execute(req, "dl") { progress, _, line ->
-                            if (!dlCancelled) {
-                                val pct = if (progress >= 0f) progress.coerceIn(0f, 100f) else -1f
-                                emitJs("window.onDownloadProgress && window.onDownloadProgress($pct, ${JSONObject.quote(line)});")
-                            }
-                        }
-                        succeeded = true
-                        break
-                    } catch (e: Exception) {
-                        lastError = e
-                        if (dlCancelled) break
+                YoutubeDL.getInstance().execute(request, "dl") { progress, _, line ->
+                    if (!dlCancelled) {
+                        val pct = if (progress >= 0f) progress.coerceIn(0f, 100f) else -1f
+                        emitJs("window.onDownloadProgress && window.onDownloadProgress($pct, ${JSONObject.quote(line)});")
                     }
                 }
 
                 if (dlCancelled) {
                     emitJs("window.onDownloadCancelled && window.onDownloadCancelled();")
                     return@execute
-                }
-
-                if (!succeeded) {
-                    throw lastError ?: Exception("Download failed")
                 }
 
                 val targetExt = ".$safeFormat"
