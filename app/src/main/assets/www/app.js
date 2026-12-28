@@ -612,12 +612,12 @@ function renderLibrary() {
             <p class="media-title">${escapeHtml(item.title)}</p>
             <p class="media-sub">${escapeHtml(subParts.join(' · '))}</p>
           </div>
-          <div class="media-actions">
+            <div class="media-actions">
             <button class="play-chip ${isPlayingThis ? 'playing' : ''}" type="button" data-play-id="${item.id}">
               ${isPlayingThis ? 'Playing' : 'Play'}
             </button>
-            <button class="mini-btn danger" type="button" data-del-id="${item.id}" title="Delete">✕</button>
           </div>
+
         </div>
       `
     })
@@ -635,14 +635,9 @@ libraryList.addEventListener('click', (e) => {
   const playBtn = e.target.closest('[data-play-id]')
   if (playBtn && isAndroid) {
     window.AndroidBridge.playMedia(playBtn.dataset.playId)
-    return
-  }
-
-  const delBtn = e.target.closest('[data-del-id]')
-  if (delBtn && isAndroid) {
-    window.AndroidBridge.deleteLibraryItem(delBtn.dataset.delId)
   }
 })
+
 
 // --- 6. Audio Mini-Player Controls ---
 apToggleBtn.addEventListener('click', () => {
@@ -835,3 +830,4 @@ window.onUpdateResult = (ok, msg) => {
   setState(ok ? 'success' : 'error', ok ? 'UPDATED' : 'ERROR')
   setMessage(msg, ok ? 'success' : 'error')
 }
+ 
