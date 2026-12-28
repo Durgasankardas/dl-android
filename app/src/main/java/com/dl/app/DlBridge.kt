@@ -60,7 +60,7 @@ class DlBridge(
     fun notifyEngineState() {
         val ready = engineReady.get()
         val err = if (initError != null) JSONObject.quote(initError) else "null"
-        emitJs("window.onEngineState && window.onEngineState($ready, $err);")
+        emitJs("window.onEngineState && window.onEngineState($ready,$err);")
     }
 
     @JavascriptInterface
@@ -103,10 +103,13 @@ class DlBridge(
             try {
                 val request = YoutubeDLRequest(url).apply {
                     addOption("--no-playlist")
+                    addOption(
+                        "--extractor-args",
+                        "youtube:player_skip=webpage,configs;player_client=android_vr,default"
+                    )
                     addOption("--skip-download")
                     addOption("--dump-json")
                     addOption("--no-warnings")
-                    addOption("--force-ipv4")
                 }
 
                 val response = YoutubeDL.getInstance().execute(request, "info")
@@ -194,8 +197,11 @@ class DlBridge(
                 val outputTemplate = File(tempDir, "%(title).80s.%(ext)s").absolutePath
                 val request = YoutubeDLRequest(url).apply {
                     addOption("--no-playlist")
+                    addOption(
+                        "--extractor-args",
+                        "youtube:player_skip=webpage,configs;player_client=android_vr,default"
+                    )
                     addOption("--restrict-filenames")
-                    addOption("--force-ipv4")
                     addOption("-N", "4")
                     addOption("--newline")
 
@@ -218,7 +224,7 @@ class DlBridge(
                 YoutubeDL.getInstance().execute(request, "dl") { progress, _, line ->
                     if (!dlCancelled) {
                         val pct = if (progress >= 0f) progress.coerceIn(0f, 100f) else -1f
-                        emitJs("window.onDownloadProgress && window.onDownloadProgress($pct, ${JSONObject.quote(line)});")
+                        emitJs("window.onDownloadProgress && window.onDownloadProgress($pct,${JSONObject.quote(line)});")
                     }
                 }
 
@@ -257,7 +263,7 @@ class DlBridge(
             try {
                 val status = YoutubeDL.getInstance().updateYoutubeDL(
                     context.applicationContext,
-                    YoutubeDL.UpdateChannel.STABLE
+                    YoutubeDL.UpdateChannel.NIGHTLY
                 )
                 val msg = when (status) {
                     YoutubeDL.UpdateStatus.DONE -> "Engine updated to latest"

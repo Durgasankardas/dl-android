@@ -706,3 +706,20 @@ body {
 input {
   user-select: text;
 }
+
+body {
+  font-family: "Google Sans", "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, sans-serif;
+  background: var(--canvas);
+  color: var(--text);
+  min-height: 100dvh;
+  display: flex;
+  padding: 24px;
+  -webkit-font-smoothing: antialiased;
+  transition: background 0.25s ease, color 0.25s ease;
+}
+
+.shell {
+  width: 100%;
+  max-width: 552px;
+  margin: auto;
+}
