@@ -15,6 +15,9 @@ import com.yausername.youtubedl_android.YoutubeDL
 import com.yausername.youtubedl_android.YoutubeDLRequest
 import org.json.JSONObject
 import java.io.File
+import java.net.HttpURLConnection
+import java.net.URL
+import java.net.URLEncoder
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -47,11 +50,31 @@ class DlBridge(
     init {
         executor.execute {
             try {
-                YoutubeDL.getInstance().init(context.applicationContext)
-                FFmpeg.getInstance().init(context.applicationContext)
+                val appCtx = context.applicationContext
+                YoutubeDL.getInstance().init(appCtx)
+                FFmpeg.getInstance().init(appCtx)
+
+                // Replace outdated bundled yt-dlp once on first launch
+                val prefs = appCtx.getSharedPreferences("dl_prefs", Context.MODE_PRIVATE)
+                if (!prefs.getBoolean("ytdlp_updated_v1", false)) {
+                    try {
+                        val status = YoutubeDL.getInstance().updateYoutubeDL(
+                            appCtx,
+                            YoutubeDL.UpdateChannel.NIGHTLY
+                        )
+                        if (status == YoutubeDL.UpdateStatus.DONE ||
+                            status == YoutubeDL.UpdateStatus.ALREADY_UP_TO_DATE
+                        ) {
+                            prefs.edit().putBoolean("ytdlp_updated_v1", true).apply()
+                        }
+                    } catch (_: Exception) {
+                        // Offline or update skipped — continue with bundled binary
+                    }
+                }
+
                 engineReady.set(true)
             } catch (e: Exception) {
-                initError = e.message ?: "Engine init failed"
+                initError = extractCleanError(e.message) ?: "Engine init failed"
             }
             notifyEngineState()
         }
@@ -60,7 +83,7 @@ class DlBridge(
     fun notifyEngineState() {
         val ready = engineReady.get()
         val err = if (initError != null) JSONObject.quote(initError) else "null"
-        emitJs("window.onEngineState && window.onEngineState($ready,$err);")
+        emitJs("window.onEngineState && window.onEngineState($ready, $err);")
     }
 
     @JavascriptInterface
@@ -103,10 +126,6 @@ class DlBridge(
             try {
                 val request = YoutubeDLRequest(url).apply {
                     addOption("--no-playlist")
-                    addOption(
-                        "--extractor-args",
-                        "youtube:player_skip=webpage,configs;player_client=android_vr,default"
-                    )
                     addOption("--skip-download")
                     addOption("--dump-json")
                     addOption("--no-warnings")
@@ -166,7 +185,15 @@ class DlBridge(
                 emitJs("window.onInfoResult && window.onInfoResult(${JSONObject.quote(payload.toString())});")
             } catch (e: Exception) {
                 if (infoCancelled) return@execute
-                emitJs("window.onInfoError && window.onInfoError(${JSONObject.quote(e.message ?: "Preview unavailable")});")
+
+                // Instant fallback for YouTube links via oEmbed
+                val fallback = fetchYouTubeOEmbed(url)
+                if (fallback != null && !infoCancelled) {
+                    emitJs("window.onInfoResult && window.onInfoResult(${JSONObject.quote(fallback.toString())});")
+                } else {
+                    val msg = extractCleanError(e.message) ?: "Preview unavailable"
+                    emitJs("window.onInfoError && window.onInfoError(${JSONObject.quote(msg)});")
+                }
             }
         }
     }
@@ -197,10 +224,6 @@ class DlBridge(
                 val outputTemplate = File(tempDir, "%(title).80s.%(ext)s").absolutePath
                 val request = YoutubeDLRequest(url).apply {
                     addOption("--no-playlist")
-                    addOption(
-                        "--extractor-args",
-                        "youtube:player_skip=webpage,configs;player_client=android_vr,default"
-                    )
                     addOption("--restrict-filenames")
                     addOption("-N", "4")
                     addOption("--newline")
@@ -224,7 +247,7 @@ class DlBridge(
                 YoutubeDL.getInstance().execute(request, "dl") { progress, _, line ->
                     if (!dlCancelled) {
                         val pct = if (progress >= 0f) progress.coerceIn(0f, 100f) else -1f
-                        emitJs("window.onDownloadProgress && window.onDownloadProgress($pct,${JSONObject.quote(line)});")
+                        emitJs("window.onDownloadProgress && window.onDownloadProgress($pct, ${JSONObject.quote(line)});")
                     }
                 }
 
@@ -245,7 +268,8 @@ class DlBridge(
                 if (dlCancelled) {
                     emitJs("window.onDownloadCancelled && window.onDownloadCancelled();")
                 } else {
-                    emitJs("window.onDownloadError && window.onDownloadError(${JSONObject.quote(e.message ?: "Download failed")});")
+                    val msg = extractCleanError(e.message) ?: "Download failed"
+                    emitJs("window.onDownloadError && window.onDownloadError(${JSONObject.quote(msg)});")
                 }
             } finally {
                 tempDir.deleteRecursively()
@@ -272,9 +296,47 @@ class DlBridge(
                 }
                 emitJs("window.onUpdateResult && window.onUpdateResult(true, ${JSONObject.quote(msg)});")
             } catch (e: Exception) {
-                emitJs("window.onUpdateResult && window.onUpdateResult(false, ${JSONObject.quote(e.message ?: "Update failed")});")
+                val msg = extractCleanError(e.message) ?: "Update failed"
+                emitJs("window.onUpdateResult && window.onUpdateResult(false, ${JSONObject.quote(msg)});")
             }
         }
+    }
+
+    private fun fetchYouTubeOEmbed(url: String): JSONObject? {
+        if (!url.contains("youtube.com", ignoreCase = true) &&
+            !url.contains("youtu.be", ignoreCase = true)
+        ) return null
+
+        return try {
+            val encoded = URLEncoder.encode(url, "UTF-8")
+            val conn = URL("https://www.youtube.com/oembed?url=$encoded&format=json")
+                .openConnection() as HttpURLConnection
+            conn.connectTimeout = 5000
+            conn.readTimeout = 5000
+            if (conn.responseCode != 200) return null
+
+            val body = conn.inputStream.bufferedReader().use { it.readText() }
+            val json = JSONObject(body)
+            JSONObject().apply {
+                put("title", json.optString("title", "YouTube video"))
+                put("thumbnail", json.optString("thumbnail_url", "").ifBlank { JSONObject.NULL })
+                put("duration", JSONObject.NULL)
+                put("uploader", json.optString("author_name", "").ifBlank { JSONObject.NULL })
+                put("platform", "YouTube")
+                put("maxHeight", JSONObject.NULL)
+                put("maxQuality", JSONObject.NULL)
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun extractCleanError(raw: String?): String? {
+        if (raw.isNullOrBlank()) return null
+        val lines = raw.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.toList()
+        val errorLine = lines.lastOrNull { it.contains("ERROR:", ignoreCase = true) }
+        val chosen = errorLine ?: lines.lastOrNull() ?: return null
+        return chosen.replace(Regex("^.*ERROR:\\s*", RegexOption.IGNORE_CASE), "").trim()
     }
 
     private fun saveToPublicDownloads(file: File, format: String): String {
@@ -310,7 +372,7 @@ class DlBridge(
     }
 
     private fun waitForEngine(): Boolean {
-        val deadline = System.currentTimeMillis() + 20_000
+        val deadline = System.currentTimeMillis() + 30_000
         while (!engineReady.get() && initError == null && System.currentTimeMillis() < deadline) {
             Thread.sleep(150)
         }
