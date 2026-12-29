@@ -322,6 +322,7 @@ class DlBridge(
 
         infoExecutor.execute {
             // 0. Fast native Instagram Photo / Carousel Inspector
+            var igFallbackReason: String? = null
             if (!forcePlaylist && InstagramExtractor.isPhotoPostCandidate(url)) {
                 val igPost = InstagramExtractor.extract(url, getInstagramCookieHeader())
                 if (infoCancelled) return@execute
@@ -348,8 +349,11 @@ class DlBridge(
                         return@execute
                     }
                 } else if (igPost?.requiresLogin == true) {
-                    emitJs("window.onInfoError && window.onInfoError(${JSONObject.quote("Instagram sign-in needed — tap key icon")});")
+                    val detail = if (igPost.errorReason.isNotBlank()) " (${igPost.errorReason})" else ""
+                    emitJs("window.onInfoError && window.onInfoError(${JSONObject.quote("Instagram sign-in needed — tap key icon$detail")});")
                     return@execute
+                } else if (igPost != null && igPost.errorReason.isNotBlank()) {
+                    igFallbackReason = "Instagram image error: ${igPost.errorReason}"
                 }
             }
 
@@ -506,7 +510,17 @@ class DlBridge(
             } catch (e: Exception) {
                 if (infoCancelled || sentQuickPreview) return@execute
                 val msg = extractCleanError(e.message) ?: "Preview unavailable"
-                emitJs("window.onInfoError && window.onInfoError(${JSONObject.quote(msg)});")
+                val finalMsg = if (
+                    igFallbackReason != null &&
+                    (msg.contains("no video", true) ||
+                        msg.contains("empty media", true) ||
+                        msg.contains("no formats", true))
+                ) {
+                    igFallbackReason!!
+                } else {
+                    msg
+                }
+                emitJs("window.onInfoError && window.onInfoError(${JSONObject.quote(finalMsg)});")
             }
         }
     }
@@ -607,6 +621,7 @@ class DlBridge(
             } else {
                 val raw = extractCleanError(e.message) ?: "Download failed"
                 val msg = when {
+                    raw.startsWith("Instagram ", ignoreCase = true) -> raw
                     raw.contains("instagram", true) && (raw.contains("login", true) || raw.contains("sign-in", true)) ->
                         "Instagram sign-in needed — tap key icon"
                     raw.contains("sign in", true) || raw.contains("not a bot", true) ->
@@ -630,8 +645,12 @@ class DlBridge(
             ?: InstagramExtractor.extract(job.url, cookieHeader)
             ?: throw Exception("Instagram image not found — try signing in via key icon")
 
-        if (post.requiresLogin || post.items.isEmpty()) {
-            throw Exception("Instagram sign-in needed — tap key icon")
+        val detail = if (post.errorReason.isNotBlank()) " (${post.errorReason})" else ""
+        if (post.requiresLogin) {
+            throw Exception("Instagram sign-in needed — tap key icon$detail")
+        }
+        if (post.items.isEmpty()) {
+            throw Exception("Instagram image unavailable$detail")
         }
 
         val total = post.items.size
@@ -659,7 +678,12 @@ class DlBridge(
                 val suffix = if (total > 1) "_${idx + 1}" else ""
                 val tempFile = File(tempDir, "ig_${baseSlug}_${post.shortcode}${suffix}.$ext")
 
-                downloadDirectFile(item.url, tempFile, cookieHeader) { pct ->
+                downloadDirectFile(
+                    fileUrl = item.url,
+                    dest = tempFile,
+                    cookieHeader = cookieHeader,
+                    isCancelled = { cancelledJobIds.contains(job.id) }
+                ) { pct ->
                     if (total == 1) {
                         job.progress = pct
                     } else {
@@ -723,36 +747,49 @@ class DlBridge(
         fileUrl: String,
         dest: File,
         cookieHeader: String?,
+        isCancelled: () -> Boolean,
         onProgress: (Float) -> Unit
     ) {
         val conn = URL(fileUrl).openConnection() as HttpURLConnection
-        conn.instanceFollowRedirects = true
-        conn.connectTimeout = 10_000
-        conn.readTimeout = 20_000
-        conn.setRequestProperty(
-            "User-Agent",
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
-        )
-        if (!cookieHeader.isNullOrBlank()) conn.setRequestProperty("Cookie", cookieHeader)
+        try {
+            conn.instanceFollowRedirects = true
+            conn.connectTimeout = 10_000
+            conn.readTimeout = 20_000
+            conn.setRequestProperty(
+                "User-Agent",
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+            )
+            conn.setRequestProperty("Referer", "https://www.instagram.com/")
+            conn.setRequestProperty("Accept", "image/avif,image/webp,image/apng,image/*,*/*;q=0.8")
 
-        if (conn.responseCode !in 200..299) {
-            throw Exception("Download failed (HTTP ${conn.responseCode})")
-        }
+            val host = try { URL(fileUrl).host.lowercase() } catch (_: Exception) { "" }
+            val isIgCdn = host.contains("cdninstagram.com") || host.contains("fbcdn.net")
+            if (!isIgCdn && !cookieHeader.isNullOrBlank()) {
+                conn.setRequestProperty("Cookie", cookieHeader)
+            }
 
-        val totalBytes = conn.contentLengthLong
-        conn.inputStream.use { input ->
-            FileOutputStream(dest).use { out ->
-                val buf = ByteArray(16 * 1024)
-                var read: Int
-                var written = 0L
-                while (input.read(buf).also { read = it } != -1) {
-                    out.write(buf, 0, read)
-                    written += read
-                    if (totalBytes > 0) {
-                        onProgress(((written * 100f) / totalBytes).coerceIn(0f, 100f))
+            if (conn.responseCode !in 200..299) {
+                throw Exception("Download failed (HTTP ${conn.responseCode})")
+            }
+
+            val totalBytes = conn.contentLengthLong
+            conn.inputStream.use { input ->
+                FileOutputStream(dest).use { out ->
+                    val buf = ByteArray(16 * 1024)
+                    var read: Int
+                    var written = 0L
+                    while (input.read(buf).also { read = it } != -1) {
+                        if (isCancelled()) throw Exception("Cancelled")
+                        out.write(buf, 0, read)
+                        written += read
+                        if (totalBytes > 0) {
+                            onProgress(((written * 100f) / totalBytes).coerceIn(0f, 100f))
+                        }
                     }
                 }
             }
+        } finally {
+            conn.disconnect()
         }
     }
 
