@@ -5,6 +5,8 @@ import android.content.ClipboardManager
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.media.AudioAttributes
 import android.media.MediaPlayer
 import android.media.MediaScannerConnection
@@ -21,6 +23,7 @@ import com.yausername.youtubedl_android.YoutubeDLRequest
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
@@ -36,8 +39,9 @@ class DlBridge(
     private val context: Context,
     private val webView: WebView,
     private val onThemeChange: (Boolean) -> Unit,
-    private val onOpenLogin: () -> Unit,
-    private val onPlayVideo: (title: String, uri: String, mime: String) -> Unit
+    private val onOpenAccounts: (String) -> Unit,
+    private val onPlayVideo: (title: String, uri: String, mime: String) -> Unit,
+    private val onPlayImage: (title: String, uri: String, mime: String) -> Unit
 ) {
     private val infoExecutor = Executors.newCachedThreadPool()
     private val queueExecutor = Executors.newSingleThreadExecutor()
@@ -70,12 +74,15 @@ class DlBridge(
 
     private val queueJobs = CopyOnWriteArrayList<QueueJob>()
     private val cancelledJobIds = ConcurrentHashMap.newKeySet<String>()
+    private val igPostCache = ConcurrentHashMap<String, InstagramExtractor.IgPostResult>()
+
     @Volatile private var activeJobId: String? = null
     @Volatile private var lastQueuePushMs = 0L
     @Volatile private var lastNotifPushMs = 0L
 
     private val libraryLock = Any()
     private val libraryFile: File get() = File(context.filesDir, "dl_library.json")
+    private val thumbsDir: File get() = File(context.filesDir, "thumbs").apply { mkdirs() }
 
     // Native Audio Player State
     private var mediaPlayer: MediaPlayer? = null
@@ -145,9 +152,25 @@ class DlBridge(
 
     fun hasActiveDownloads(): Boolean = queueJobs.isNotEmpty()
 
-    private fun getCookiesFile(): File? {
+    private fun getYouTubeCookiesFile(): File? {
         val file = File(context.filesDir, "youtube_cookies.txt")
         return if (file.exists() && file.length() > 40) file else null
+    }
+
+    private fun getInstagramCookiesFile(): File? {
+        val file = File(context.filesDir, "instagram_cookies.txt")
+        return if (file.exists() && file.length() > 40) file else null
+    }
+
+    private fun getInstagramCookieHeader(): String? {
+        val file = File(context.filesDir, "instagram_cookie_header.txt")
+        return if (file.exists() && file.length() > 20) file.readText().trim() else null
+    }
+
+    private fun getCookiesForUrl(url: String): File? = when {
+        isYouTubeUrl(url) -> getYouTubeCookiesFile()
+        InstagramExtractor.isInstagramUrl(url) -> getInstagramCookiesFile()
+        else -> null
     }
 
     private fun getQuickJsPath(): String? {
@@ -177,7 +200,6 @@ class DlBridge(
     private fun hasListParam(url: String): Boolean {
         val match = listParamRegex.find(url) ?: return false
         val id = match.groupValues.getOrNull(1).orEmpty()
-        // Ignore auto-generated infinite YouTube Radio mixes starting with RD
         return id.isNotBlank() && !id.startsWith("RD", ignoreCase = true)
     }
 
@@ -188,13 +210,15 @@ class DlBridge(
         emitJs("window.onEngineState && window.onEngineState($ready, $err, $turbo);")
     }
 
-    fun notifyCookieState() {
-        val connected = getCookiesFile() != null
-        emitJs("window.onCookieState && window.onCookieState($connected, null);")
+    fun notifyCookieState(msg: String? = null) {
+        val ytOk = getYouTubeCookiesFile() != null
+        val igOk = getInstagramCookieHeader() != null
+        val msgArg = if (msg != null) JSONObject.quote(msg) else "null"
+        emitJs("window.onCookieState && window.onCookieState($ytOk, $igOk, $msgArg);")
     }
 
-    fun onCookiesUpdated(connected: Boolean, msg: String) {
-        emitJs("window.onCookieState && window.onCookieState($connected, ${JSONObject.quote(msg)});")
+    fun onCookiesUpdated(msg: String) {
+        notifyCookieState(msg)
     }
 
     fun notifyQueueState(force: Boolean = true) {
@@ -251,8 +275,18 @@ class DlBridge(
     }
 
     @JavascriptInterface
+    fun openAccountChooser() {
+        onOpenAccounts("choose")
+    }
+
+    @JavascriptInterface
     fun openYouTubeLogin() {
-        onOpenLogin()
+        onOpenAccounts("youtube")
+    }
+
+    @JavascriptInterface
+    fun openInstagramLogin() {
+        onOpenAccounts("instagram")
     }
 
     @JavascriptInterface
@@ -287,6 +321,38 @@ class DlBridge(
         infoCancelled = false
 
         infoExecutor.execute {
+            // 0. Fast native Instagram Photo / Carousel Inspector
+            if (!forcePlaylist && InstagramExtractor.isPhotoPostCandidate(url)) {
+                val igPost = InstagramExtractor.extract(url, getInstagramCookieHeader())
+                if (infoCancelled) return@execute
+
+                if (igPost != null && igPost.items.isNotEmpty()) {
+                    val isSingleVideoOnly = igPost.items.size == 1 && igPost.items[0].isVideo
+                    if (!isSingleVideoOnly) {
+                        igPostCache[url] = igPost
+                        val slideCount = igPost.items.size
+                        val payload = JSONObject().apply {
+                            put("title", igPost.title)
+                            put("thumbnail", igPost.thumbnail.ifBlank { JSONObject.NULL })
+                            put("duration", if (slideCount > 1) "$slideCount slides" else "Photo")
+                            put("uploader", if (igPost.uploader.isNotBlank()) "@${igPost.uploader}" else JSONObject.NULL)
+                            put("platform", "Instagram")
+                            put("maxHeight", JSONObject.NULL)
+                            put("maxQuality", "HD")
+                            put("isPlaylist", false)
+                            put("hasPlaylist", false)
+                            put("isPhoto", true)
+                            put("photoCount", slideCount)
+                        }
+                        emitJs("window.onInfoResult && window.onInfoResult(${JSONObject.quote(payload.toString())});")
+                        return@execute
+                    }
+                } else if (igPost?.requiresLogin == true) {
+                    emitJs("window.onInfoError && window.onInfoError(${JSONObject.quote("Instagram sign-in needed — tap key icon")});")
+                    return@execute
+                }
+            }
+
             val asPlaylist = forcePlaylist || isDirectPlaylistUrl(url)
             val listAvailable = hasListParam(url)
 
@@ -296,7 +362,7 @@ class DlBridge(
                     return@execute
                 }
                 try {
-                    val cookies = if (isYouTubeUrl(url)) getCookiesFile() else null
+                    val cookies = getCookiesForUrl(url)
                     val request = YoutubeDLRequest(url).apply {
                         addOption("--flat-playlist")
                         addOption("--dump-single-json")
@@ -348,6 +414,7 @@ class DlBridge(
                         put("isPlaylist", true)
                         put("itemCount", count)
                         put("hasPlaylist", true)
+                        put("isPhoto", false)
                     }
 
                     emitJs("window.onInfoResult && window.onInfoResult(${JSONObject.quote(payload.toString())});")
@@ -378,7 +445,7 @@ class DlBridge(
             }
 
             try {
-                val cookies = if (isYouTubeUrl(url)) getCookiesFile() else null
+                val cookies = getCookiesForUrl(url)
                 val request = YoutubeDLRequest(url).apply {
                     addOption("--no-playlist")
                     addOption("--skip-download")
@@ -432,6 +499,7 @@ class DlBridge(
                     put("maxQuality", tierToLabel(maxHeight) ?: JSONObject.NULL)
                     put("isPlaylist", false)
                     put("hasPlaylist", listAvailable)
+                    put("isPhoto", false)
                 }
 
                 emitJs("window.onInfoResult && window.onInfoResult(${JSONObject.quote(payload.toString())});")
@@ -452,8 +520,18 @@ class DlBridge(
         thumbnail: String,
         isPlaylist: Boolean
     ) {
-        val safeFormat = if (format == "mp3") "mp3" else "mp4"
-        val cleanTitle = title.ifBlank { if (isPlaylist) "Playlist" else "Video" }
+        val safeFormat = when (format) {
+            "mp3" -> "mp3"
+            "photo" -> "photo"
+            else -> "mp4"
+        }
+        val cleanTitle = title.ifBlank {
+            when {
+                safeFormat == "photo" -> "Instagram Photo"
+                isPlaylist -> "Playlist"
+                else -> "Video"
+            }
+        }
         val jobId = "j${idCounter.incrementAndGet()}"
 
         val job = QueueJob(
@@ -496,7 +574,10 @@ class DlBridge(
             return
         }
 
-        if (!waitForEngine()) {
+        val isPhotoJob = job.format == "photo" ||
+            (InstagramExtractor.isPhotoPostCandidate(job.url) && igPostCache.containsKey(job.url))
+
+        if (!isPhotoJob && !waitForEngine()) {
             queueJobs.remove(job)
             notifyQueueState(force = true)
             val errMsg = initError ?: "Engine not ready"
@@ -507,24 +588,30 @@ class DlBridge(
 
         activeJobId = job.id
         job.status = "running"
-        job.stage = if (job.isPlaylist) "Fetching playlist items..." else "Starting turbo download..."
+        job.stage = when {
+            isPhotoJob -> "Fetching HD image..."
+            job.isPlaylist -> "Fetching playlist items..."
+            else -> "Starting turbo download..."
+        }
         notifyQueueState(force = true)
 
         try {
-            if (job.isPlaylist) {
-                processPlaylistJob(job)
-            } else {
-                processSingleJob(job)
+            when {
+                isPhotoJob -> processPhotoJob(job)
+                job.isPlaylist -> processPlaylistJob(job)
+                else -> processSingleJob(job)
             }
         } catch (e: Exception) {
             if (cancelledJobIds.contains(job.id)) {
                 emitToast("Cancelled: ${job.title}", "normal")
             } else {
                 val raw = extractCleanError(e.message) ?: "Download failed"
-                val msg = if (raw.contains("sign in", true) || raw.contains("not a bot", true)) {
-                    "YouTube sign-in needed — tap key icon"
-                } else {
-                    raw
+                val msg = when {
+                    raw.contains("instagram", true) && (raw.contains("login", true) || raw.contains("sign-in", true)) ->
+                        "Instagram sign-in needed — tap key icon"
+                    raw.contains("sign in", true) || raw.contains("not a bot", true) ->
+                        "Sign-in needed — tap key icon above"
+                    else -> raw
                 }
                 emitToast(msg, "error")
                 DownloadService.showDoneNotification(context, "Download failed", msg, true)
@@ -534,6 +621,189 @@ class DlBridge(
             cancelledJobIds.remove(job.id)
             queueJobs.remove(job)
             notifyQueueState(force = true)
+        }
+    }
+
+    private fun processPhotoJob(job: QueueJob) {
+        val cookieHeader = getInstagramCookieHeader()
+        val post = igPostCache.remove(job.url)
+            ?: InstagramExtractor.extract(job.url, cookieHeader)
+            ?: throw Exception("Instagram image not found — try signing in via key icon")
+
+        if (post.requiresLogin || post.items.isEmpty()) {
+            throw Exception("Instagram sign-in needed — tap key icon")
+        }
+
+        val total = post.items.size
+        job.title = post.title
+        job.totalItems = total
+        var savedCount = 0
+
+        val baseSlug = sanitizeFolderName(post.uploader.ifBlank { post.shortcode }).take(28)
+        val tempDir = File(context.cacheDir, "ig-${job.id}").apply { mkdirs() }
+
+        try {
+            for ((idx, item) in post.items.withIndex()) {
+                if (cancelledJobIds.contains(job.id)) throw Exception("Cancelled")
+                job.currentItem = idx + 1
+                job.progress = ((idx * 100f) / total)
+                job.stage = if (total > 1) "Slide ${idx + 1}/$total · Downloading..." else "Downloading HD photo..."
+                notifyQueueState(force = true)
+
+                val ext = when {
+                    item.isVideo -> "mp4"
+                    item.url.contains(".webp", true) -> "webp"
+                    item.url.contains(".png", true) -> "png"
+                    else -> "jpg"
+                }
+                val suffix = if (total > 1) "_${idx + 1}" else ""
+                val tempFile = File(tempDir, "ig_${baseSlug}_${post.shortcode}${suffix}.$ext")
+
+                downloadDirectFile(item.url, tempFile, cookieHeader) { pct ->
+                    if (total == 1) {
+                        job.progress = pct
+                    } else {
+                        job.progress = ((idx + pct / 100f) / total) * 100f
+                    }
+                    notifyQueueState(force = false)
+                }
+
+                if (cancelledJobIds.contains(job.id)) throw Exception("Cancelled")
+
+                if (item.isVideo) {
+                    val saved = saveToPublicDownloads(tempFile, "mp4", null)
+                    addLibraryEntry(
+                        title = if (total > 1) "${post.title} (${idx + 1}/$total)" else post.title,
+                        fileName = saved.first,
+                        category = "video",
+                        playlistId = null,
+                        playlistTitle = null,
+                        format = "mp4",
+                        quality = "HD",
+                        thumbnail = item.thumbnail,
+                        sizeBytes = tempFile.length(),
+                        uri = saved.second,
+                        mime = "video/mp4"
+                    )
+                } else {
+                    val mime = when (ext) {
+                        "png" -> "image/png"
+                        "webp" -> "image/webp"
+                        else -> "image/jpeg"
+                    }
+                    val saved = savePhotoToGallery(tempFile, mime)
+                    val localThumb = createLocalThumb(tempFile, "ph_${job.id}_$idx") ?: item.thumbnail
+                    addLibraryEntry(
+                        title = if (total > 1) "${post.title} (${idx + 1}/$total)" else post.title,
+                        fileName = saved.first,
+                        category = "photo",
+                        playlistId = null,
+                        playlistTitle = null,
+                        format = ext,
+                        quality = "HD",
+                        thumbnail = localThumb,
+                        sizeBytes = tempFile.length(),
+                        uri = saved.second,
+                        mime = mime
+                    )
+                }
+                savedCount++
+                notifyLibraryState()
+            }
+        } finally {
+            tempDir.deleteRecursively()
+        }
+
+        val doneMsg = if (total > 1) "Saved $savedCount/$total slides to Gallery (Pictures/dl)" else "Photo saved to Gallery (Pictures/dl)"
+        emitToast(doneMsg, "success")
+        DownloadService.showDoneNotification(context, "Instagram saved", doneMsg, false)
+    }
+
+    private fun downloadDirectFile(
+        fileUrl: String,
+        dest: File,
+        cookieHeader: String?,
+        onProgress: (Float) -> Unit
+    ) {
+        val conn = URL(fileUrl).openConnection() as HttpURLConnection
+        conn.instanceFollowRedirects = true
+        conn.connectTimeout = 10_000
+        conn.readTimeout = 20_000
+        conn.setRequestProperty(
+            "User-Agent",
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+        )
+        if (!cookieHeader.isNullOrBlank()) conn.setRequestProperty("Cookie", cookieHeader)
+
+        if (conn.responseCode !in 200..299) {
+            throw Exception("Download failed (HTTP ${conn.responseCode})")
+        }
+
+        val totalBytes = conn.contentLengthLong
+        conn.inputStream.use { input ->
+            FileOutputStream(dest).use { out ->
+                val buf = ByteArray(16 * 1024)
+                var read: Int
+                var written = 0L
+                while (input.read(buf).also { read = it } != -1) {
+                    out.write(buf, 0, read)
+                    written += read
+                    if (totalBytes > 0) {
+                        onProgress(((written * 100f) / totalBytes).coerceIn(0f, 100f))
+                    }
+                }
+            }
+        }
+    }
+
+    private fun createLocalThumb(src: File, name: String): String? {
+        return try {
+            val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(src.absolutePath, opts)
+            if (opts.outWidth <= 0 || opts.outHeight <= 0) return null
+            var sample = 1
+            while (opts.outWidth / sample > 360 || opts.outHeight / sample > 360) sample *= 2
+            val bmp = BitmapFactory.decodeFile(
+                src.absolutePath,
+                BitmapFactory.Options().apply { inSampleSize = sample }
+            ) ?: return null
+            val outFile = File(thumbsDir, "$name.jpg")
+            FileOutputStream(outFile).use { bmp.compress(Bitmap.CompressFormat.JPEG, 82, it) }
+            bmp.recycle()
+            Uri.fromFile(outFile).toString()
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun savePhotoToGallery(file: File, mime: String): Pair<String, String> {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val values = ContentValues().apply {
+                put(MediaStore.Images.Media.DISPLAY_NAME, file.name)
+                put(MediaStore.Images.Media.MIME_TYPE, mime)
+                put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/dl")
+                put(MediaStore.Images.Media.IS_PENDING, 1)
+            }
+            val resolver = context.contentResolver
+            val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+                ?: throw Exception("Gallery me photo save nahi ho payi.")
+            resolver.openOutputStream(uri)?.use { out ->
+                file.inputStream().use { input -> input.copyTo(out) }
+            }
+            values.clear()
+            values.put(MediaStore.Images.Media.IS_PENDING, 0)
+            resolver.update(uri, values, null, null)
+            return Pair(file.name, uri.toString())
+        } else {
+            @Suppress("DEPRECATION")
+            val dir = File(
+                Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES),
+                "dl"
+            ).apply { mkdirs() }
+            val dest = File(dir, file.name)
+            file.copyTo(dest, overwrite = true)
+            MediaScannerConnection.scanFile(context, arrayOf(dest.absolutePath), arrayOf(mime), null)
+            return Pair(dest.name, Uri.fromFile(dest).toString())
         }
     }
 
@@ -580,7 +850,7 @@ class DlBridge(
     }
 
     private fun processPlaylistJob(job: QueueJob) {
-        val cookies = if (isYouTubeUrl(job.url)) getCookiesFile() else null
+        val cookies = getCookiesForUrl(job.url)
         val inspectReq = YoutubeDLRequest(job.url).apply {
             addOption("--flat-playlist")
             addOption("--dump-single-json")
@@ -606,7 +876,7 @@ class DlBridge(
             throw Exception("Playlist empty hai.")
         }
 
-        val items = ArrayList<Triple<String, String, String>>() // url, title, thumb
+        val items = ArrayList<Triple<String, String, String>>()
         for (i in 0 until entries.length()) {
             val e = entries.optJSONObject(i) ?: continue
             val entryId = e.optString("id", "")
@@ -675,14 +945,13 @@ class DlBridge(
                 notifyLibraryState()
             } catch (e: Exception) {
                 if (cancelledJobIds.contains(job.id)) throw e
-                // Skip unavailable/private playlist item and continue with next
             } finally {
                 tempDir.deleteRecursively()
             }
         }
 
         if (savedCount == 0) {
-            throw Exception("Playlist download failed — check YouTube sign-in")
+            throw Exception("Playlist download failed — check sign-in")
         }
         emitToast("Playlist saved: $plTitle ($savedCount/${items.size})", "success")
         DownloadService.showDoneNotification(
@@ -701,7 +970,7 @@ class DlBridge(
         job: QueueJob
     ): File {
         val outputTemplate = File(tempDir, "%(title).80s.%(ext)s").absolutePath
-        val cookies = if (isYouTubeUrl(url)) getCookiesFile() else null
+        val cookies = getCookiesForUrl(url)
 
         fun buildReq(useAria2: Boolean): YoutubeDLRequest {
             return YoutubeDLRequest(url).apply {
@@ -774,7 +1043,6 @@ class DlBridge(
             YoutubeDL.getInstance().execute(buildReq(tryAria), "dl_${job.id}", callback)
         } catch (e: Exception) {
             if (cancelledJobIds.contains(job.id) || !tryAria) throw e
-            // Automatic fallback to native downloader if aria2c hits a site/stream restriction
             tempDir.listFiles()?.forEach { it.delete() }
             job.stage = if (job.isPlaylist) "${job.currentItem}/${job.totalItems} · Retrying..." else "Retrying standard mode..."
             notifyQueueState(force = true)
@@ -876,43 +1144,6 @@ class DlBridge(
         return null
     }
 
-    @JavascriptInterface
-    fun deleteLibraryItem(id: String) {
-        infoExecutor.execute {
-            if (currentAudioId == id) stopAudio()
-            synchronized(libraryLock) {
-                val arr = try {
-                    if (libraryFile.exists()) JSONArray(libraryFile.readText()) else JSONArray()
-                } catch (_: Exception) {
-                    JSONArray()
-                }
-                val next = JSONArray()
-                for (i in 0 until arr.length()) {
-                    val obj = arr.optJSONObject(i) ?: continue
-                    if (obj.optString("id") == id) {
-                        deleteMediaUri(obj.optString("uri", ""))
-                    } else {
-                        next.put(obj)
-                    }
-                }
-                libraryFile.writeText(next.toString())
-            }
-            notifyLibraryState()
-            emitToast("Deleted from library", "normal")
-        }
-    }
-
-    private fun deleteMediaUri(uriStr: String) {
-        try {
-            val uri = Uri.parse(uriStr)
-            if (uri.scheme == "file") {
-                File(uri.path ?: return).delete()
-            } else {
-                context.contentResolver.delete(uri, null, null)
-            }
-        } catch (_: Exception) {}
-    }
-
     // --- Playback Controls ---
     @JavascriptInterface
     fun playMedia(id: String) {
@@ -928,12 +1159,19 @@ class DlBridge(
             val mime = item.optString("mime", "video/mp4")
             val title = item.optString("title", "Media")
             val format = item.optString("format", "mp4")
+            val category = item.optString("category", "")
             val quality = item.optString("quality", "")
 
-            if (format == "mp3" || mime.startsWith("audio")) {
-                startAudioPlayback(id, title, quality, uriStr)
-            } else {
-                onPlayVideo(title, uriStr, mime)
+            when {
+                category == "photo" || mime.startsWith("image") -> {
+                    onPlayImage(title, uriStr, mime)
+                }
+                format == "mp3" || mime.startsWith("audio") -> {
+                    startAudioPlayback(id, title, quality, uriStr)
+                }
+                else -> {
+                    onPlayVideo(title, uriStr, mime)
+                }
             }
         }
     }
@@ -951,7 +1189,7 @@ class DlBridge(
                 }
                 context.startActivity(Intent.createChooser(intent, "Open with"))
             } catch (_: Exception) {
-                emitToast("No external player found", "error")
+                emitToast("No external app found", "error")
             }
         }
     }
@@ -1130,6 +1368,7 @@ class DlBridge(
                 put("maxQuality", JSONObject.NULL)
                 put("isPlaylist", false)
                 put("hasPlaylist", hasList)
+                put("isPhoto", false)
             }
         } catch (_: Exception) {
             null

@@ -1,9 +1,14 @@
 package com.dl.app
 
+import android.Manifest
 import android.annotation.SuppressLint
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.text.TextUtils
 import android.view.Gravity
@@ -15,20 +20,19 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.Button
 import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.MediaController
 import android.widget.TextView
 import android.widget.VideoView
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.app.ActivityCompat
+import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import org.json.JSONObject
 import java.io.File
-import android.Manifest
-import android.content.pm.PackageManager
-import android.os.Build
-import androidx.core.app.ActivityCompat
-import androidx.core.content.ContextCompat
-
+import java.util.concurrent.Executors
 
 class MainActivity : AppCompatActivity() {
 
@@ -36,11 +40,15 @@ class MainActivity : AppCompatActivity() {
     private lateinit var webView: WebView
     private lateinit var bridge: DlBridge
 
+    private val imageLoader = Executors.newSingleThreadExecutor()
+
     private var loginOverlay: LinearLayout? = null
     private var loginWebView: WebView? = null
 
     private var videoOverlay: LinearLayout? = null
     private var activeVideoView: VideoView? = null
+
+    private var imageOverlay: LinearLayout? = null
 
     private var pageLoaded = false
     private var pendingSharedUrl: String? = null
@@ -58,6 +66,7 @@ class MainActivity : AppCompatActivity() {
             javaScriptEnabled = true
             domStorageEnabled = true
             allowFileAccess = true
+            allowContentAccess = true
             mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
         }
 
@@ -74,11 +83,20 @@ class MainActivity : AppCompatActivity() {
                     controller.isAppearanceLightNavigationBars = !isDark
                 }
             },
-            onOpenLogin = {
-                runOnUiThread { showLoginOverlay() }
+            onOpenAccounts = { platform ->
+                runOnUiThread {
+                    when (platform) {
+                        "youtube" -> showLoginOverlay("youtube")
+                        "instagram" -> showLoginOverlay("instagram")
+                        else -> showAccountChooser()
+                    }
+                }
             },
             onPlayVideo = { title, uriStr, mime ->
                 runOnUiThread { showVideoOverlay(title, uriStr, mime) }
+            },
+            onPlayImage = { title, uriStr, mime ->
+                runOnUiThread { showImageOverlay(title, uriStr, mime) }
             }
         )
 
@@ -100,7 +118,8 @@ class MainActivity : AppCompatActivity() {
 
         extractSharedUrl(intent)?.let { pendingSharedUrl = it }
         webView.loadUrl("file:///android_asset/www/index.html")
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
                 != PackageManager.PERMISSION_GRANTED
             ) {
@@ -111,10 +130,128 @@ class MainActivity : AppCompatActivity() {
                 )
             }
         }
+    }
 
+    private fun showAccountChooser() {
+        val ytOk = File(filesDir, "youtube_cookies.txt").let { it.exists() && it.length() > 40 }
+        val igOk = File(filesDir, "instagram_cookie_header.txt").let { it.exists() && it.length() > 20 }
+
+        val items = arrayOf(
+            "YouTube  ·  ${if (ytOk) "Connected ✓" else "Sign in"}",
+            "Instagram  ·  ${if (igOk) "Connected ✓" else "Sign in (Optional)"}"
+        )
+
+        AlertDialog.Builder(this)
+            .setTitle("Connected Accounts")
+            .setItems(items) { _, which ->
+                if (which == 0) showLoginOverlay("youtube")
+                else showLoginOverlay("instagram")
+            }
+            .setNegativeButton("Close", null)
+            .show()
+    }
+
+    private fun showImageOverlay(title: String, uriStr: String, mime: String) {
+        closeImageOverlay()
+        closeVideoOverlay()
+
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(Color.parseColor("#0A0C0F"))
+            isClickable = true
+            isFocusable = true
+        }
+
+        val bar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setBackgroundColor(Color.parseColor("#14171C"))
+            setPadding(dp(14), dp(10), dp(10), dp(10))
+        }
+
+        val titleView = TextView(this).apply {
+            text = title
+            setTextColor(Color.parseColor("#F1F3F5"))
+            textSize = 14f
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            layoutParams = LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f)
+        }
+
+        val extBtn = Button(this).apply {
+            text = "Gallery"
+            textSize = 12f
+            isAllCaps = false
+            setTextColor(Color.parseColor("#38BDF8"))
+            setBackgroundColor(Color.TRANSPARENT)
+            setOnClickListener {
+                closeImageOverlay()
+                openExternalMedia(uriStr, mime)
+            }
+        }
+
+        val closeBtn = Button(this).apply {
+            text = "✕"
+            textSize = 14f
+            setTextColor(Color.parseColor("#8B94A3"))
+            setBackgroundColor(Color.TRANSPARENT)
+            setOnClickListener { closeImageOverlay() }
+        }
+
+        bar.addView(titleView)
+        bar.addView(extBtn)
+        bar.addView(closeBtn)
+
+        val imageView = ImageView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f)
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            setBackgroundColor(Color.BLACK)
+        }
+
+        container.addView(bar, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        container.addView(imageView)
+
+        imageOverlay = container
+        rootLayout.addView(container, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+
+        imageLoader.execute {
+            val bmp = decodeScaledBitmap(Uri.parse(uriStr), 2048)
+            runOnUiThread {
+                if (imageOverlay != container) return@runOnUiThread
+                if (bmp != null) {
+                    imageView.setImageBitmap(bmp)
+                } else {
+                    closeImageOverlay()
+                    openExternalMedia(uriStr, mime)
+                }
+            }
+        }
+    }
+
+    private fun decodeScaledBitmap(uri: Uri, maxDim: Int): Bitmap? {
+        return try {
+            val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, opts) }
+            if (opts.outWidth <= 0 || opts.outHeight <= 0) return null
+
+            var sample = 1
+            while (opts.outWidth / sample > maxDim || opts.outHeight / sample > maxDim) {
+                sample *= 2
+            }
+            val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sample }
+            contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, decodeOpts) }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun closeImageOverlay() {
+        imageOverlay?.let { rootLayout.removeView(it) }
+        imageOverlay = null
     }
 
     private fun showVideoOverlay(title: String, uriStr: String, mime: String) {
+        closeImageOverlay()
         closeVideoOverlay()
         bridge.stopAudio()
 
@@ -217,13 +354,14 @@ class MainActivity : AppCompatActivity() {
                 setDataAndType(Uri.parse(uriStr), mime)
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
-            startActivity(Intent.createChooser(intent, "Play with"))
+            startActivity(Intent.createChooser(intent, "Open with"))
         } catch (_: Exception) {}
     }
 
     @SuppressLint("SetJavaScriptEnabled")
-    private fun showLoginOverlay() {
-        if (loginOverlay != null) return
+    private fun showLoginOverlay(platform: String) {
+        if (loginOverlay != null) closeLoginOverlay()
+        val isIg = platform == "instagram"
 
         val container = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -238,7 +376,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         val titleView = TextView(this).apply {
-            text = "YouTube Sign-In"
+            text = if (isIg) "Instagram Sign-In" else "YouTube Sign-In"
             setTextColor(Color.parseColor("#F1F3F5"))
             textSize = 14f
             layoutParams = LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f)
@@ -251,7 +389,7 @@ class MainActivity : AppCompatActivity() {
             setTextColor(Color.parseColor("#F87171"))
             setBackgroundColor(Color.TRANSPARENT)
             setOnClickListener {
-                clearYouTubeCookies()
+                if (isIg) clearInstagramCookies() else clearYouTubeCookies()
                 closeLoginOverlay()
             }
         }
@@ -263,7 +401,8 @@ class MainActivity : AppCompatActivity() {
             setTextColor(Color.parseColor("#38BDF8"))
             setBackgroundColor(Color.TRANSPARENT)
             setOnClickListener {
-                if (saveYouTubeCookies()) {
+                val ok = if (isIg) saveInstagramCookies() else saveYouTubeCookies()
+                if (ok) {
                     closeLoginOverlay()
                 } else {
                     titleView.text = "Sign in first, then tap Save"
@@ -284,6 +423,12 @@ class MainActivity : AppCompatActivity() {
         bar.addView(saveBtn)
         bar.addView(closeBtn)
 
+        val loginUrl = if (isIg) {
+            "https://www.instagram.com/accounts/login/"
+        } else {
+            "https://accounts.google.com/ServiceLogin?service=youtube&continue=https://m.youtube.com/"
+        }
+
         val authWebView = WebView(this).apply {
             layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f)
             settings.apply {
@@ -295,7 +440,7 @@ class MainActivity : AppCompatActivity() {
             cm.setAcceptCookie(true)
             cm.setAcceptThirdPartyCookies(this, true)
             webViewClient = WebViewClient()
-            loadUrl("https://accounts.google.com/ServiceLogin?service=youtube&continue=https://m.youtube.com/")
+            loadUrl(loginUrl)
         }
 
         container.addView(bar, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
@@ -316,12 +461,10 @@ class MainActivity : AppCompatActivity() {
         loginOverlay = null
     }
 
-    private fun saveYouTubeCookies(): Boolean {
+    private fun readCookiesForDomains(domains: List<String>): LinkedHashMap<String, String> {
         val cm = CookieManager.getInstance()
         cm.flush()
-
         val cookieMap = LinkedHashMap<String, String>()
-        val domains = listOf("https://www.youtube.com", "https://m.youtube.com")
         for (domain in domains) {
             val raw = cm.getCookie(domain) ?: continue
             raw.split(";").forEach { part ->
@@ -333,7 +476,11 @@ class MainActivity : AppCompatActivity() {
                 }
             }
         }
+        return cookieMap
+    }
 
+    private fun saveYouTubeCookies(): Boolean {
+        val cookieMap = readCookiesForDomains(listOf("https://www.youtube.com", "https://m.youtube.com"))
         val loggedIn = cookieMap.containsKey("LOGIN_INFO") ||
             cookieMap.containsKey("SAPISID") ||
             cookieMap.containsKey("__Secure-1PSID") ||
@@ -347,21 +494,47 @@ class MainActivity : AppCompatActivity() {
         }
 
         File(filesDir, "youtube_cookies.txt").writeText(sb.toString())
-        bridge.onCookiesUpdated(true, "YouTube connected — ready to download")
+        bridge.onCookiesUpdated("YouTube connected — ready to download")
         return true
     }
 
     private fun clearYouTubeCookies() {
         File(filesDir, "youtube_cookies.txt").delete()
-        CookieManager.getInstance().removeAllCookies(null)
-        CookieManager.getInstance().flush()
-        bridge.onCookiesUpdated(false, "YouTube cookies cleared")
+        bridge.onCookiesUpdated("YouTube cookies cleared")
+    }
+
+    private fun saveInstagramCookies(): Boolean {
+        val cookieMap = readCookiesForDomains(listOf("https://www.instagram.com", "https://m.instagram.com"))
+        val loggedIn = cookieMap.containsKey("sessionid") && cookieMap["sessionid"].orEmpty().isNotBlank()
+        if (!loggedIn) return false
+
+        val netscape = StringBuilder("# Netscape HTTP Cookie File\n")
+        val headerParts = ArrayList<String>()
+        for ((k, v) in cookieMap) {
+            netscape.append(".instagram.com\tTRUE\t/\tTRUE\t2147483647\t$k\t$v\n")
+            headerParts.add("$k=$v")
+        }
+
+        File(filesDir, "instagram_cookies.txt").writeText(netscape.toString())
+        File(filesDir, "instagram_cookie_header.txt").writeText(headerParts.joinToString("; "))
+        bridge.onCookiesUpdated("Instagram connected — photos & reels ready")
+        return true
+    }
+
+    private fun clearInstagramCookies() {
+        File(filesDir, "instagram_cookies.txt").delete()
+        File(filesDir, "instagram_cookie_header.txt").delete()
+        bridge.onCookiesUpdated("Instagram cookies cleared")
     }
 
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
 
     @Suppress("DEPRECATION")
     override fun onBackPressed() {
+        if (imageOverlay != null) {
+            closeImageOverlay()
+            return
+        }
         if (videoOverlay != null) {
             closeVideoOverlay()
             return
@@ -375,7 +548,7 @@ class MainActivity : AppCompatActivity() {
             }
             return
         }
-                if (bridge.hasActiveDownloads()) {
+        if (bridge.hasActiveDownloads()) {
             moveTaskToBack(true)
             return
         }
@@ -409,8 +582,10 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        closeImageOverlay()
         closeVideoOverlay()
         closeLoginOverlay()
+        imageLoader.shutdownNow()
         bridge.shutdown()
         super.onDestroy()
     }

@@ -46,6 +46,7 @@ const previewMeta = document.getElementById('preview-meta')
 const playlistSwitchBtn = document.getElementById('playlist-switch-btn')
 
 const controlsDrawer = document.getElementById('controls-drawer')
+const mediaFormatRow = document.getElementById('media-format-row')
 const formatControl = document.getElementById('format-control')
 const segButtons = document.querySelectorAll('.seg-btn')
 const videoQualityGroup = document.getElementById('video-qualities')
@@ -57,6 +58,7 @@ const audioQualityButtons = document.querySelectorAll('[data-aquality]')
 const libTabs = document.querySelectorAll('.lib-tab')
 const countVideoEl = document.getElementById('count-video')
 const countAudioEl = document.getElementById('count-audio')
+const countPhotoEl = document.getElementById('count-photo')
 const countPlaylistEl = document.getElementById('count-playlist')
 const playlistBreadcrumb = document.getElementById('playlist-breadcrumb')
 const plBackBtn = document.getElementById('pl-back-btn')
@@ -92,7 +94,9 @@ let currentInspect = {
   thumbnail: '',
   isPlaylist: false,
   hasPlaylist: false,
-  itemCount: 0
+  itemCount: 0,
+  isPhoto: false,
+  photoCount: 0
 }
 
 let playingAudioId = null
@@ -104,7 +108,7 @@ let nyRaf = null
 let nyDust = []
 let nyBurst = []
 
-const DEFAULT_HINT = 'Paste or share any video or playlist link'
+const DEFAULT_HINT = 'Paste or share any video, photo or playlist link'
 const VIDEO_LABELS = { '2160': '4K', '1440': '2K', '1080': '1080p', '720': '720p', '480': '480p' }
 const THEME_ORDER = ['light', 'dark', 'newyear']
 
@@ -266,7 +270,7 @@ function detectPlatform(urlText) {
   const value = urlText.trim().toLowerCase()
   if (!value) return { name: null, icon: ICONS.link }
   if (/youtube\.com|youtu\.be/.test(value)) return { name: 'YouTube', icon: ICONS.youtube }
-  if (/instagram\.com/.test(value)) return { name: 'Instagram', icon: ICONS.instagram }
+  if (/instagram\.com|instagr\.am/.test(value)) return { name: 'Instagram', icon: ICONS.instagram }
   if (/twitter\.com|x\.com/.test(value)) return { name: 'X', icon: ICONS.x }
   if (/reddit\.com|redd\.it/.test(value)) return { name: 'Reddit', icon: ICONS.reddit }
   if (/tiktok\.com/.test(value)) return { name: 'TikTok', icon: ICONS.video }
@@ -347,6 +351,14 @@ function syncAvailableVideoQualities(maxHeight) {
 }
 
 function updateButtonLabel() {
+  if (currentInspect.isPhoto) {
+    btnText.textContent =
+      currentInspect.photoCount > 1
+        ? `Download Carousel (${currentInspect.photoCount} slides)`
+        : 'Download Photo · HD'
+    return
+  }
+
   const prefix = currentInspect.isPlaylist
     ? currentInspect.itemCount > 0
       ? `Download Playlist (${currentInspect.itemCount})`
@@ -370,11 +382,21 @@ function collapseAll() {
   clearTimeout(revealControlsTimer)
   if (isAndroid) window.AndroidBridge.cancelInfo()
   lastPreviewKey = ''
-  currentInspect = { url: '', title: '', thumbnail: '', isPlaylist: false, hasPlaylist: false, itemCount: 0 }
+  currentInspect = {
+    url: '',
+    title: '',
+    thumbnail: '',
+    isPlaylist: false,
+    hasPlaylist: false,
+    itemCount: 0,
+    isPhoto: false,
+    photoCount: 0
+  }
   controlsDrawer.classList.remove('open')
   previewDrawer.classList.remove('open')
   previewCard.classList.remove('skeleton')
   playlistSwitchBtn.classList.add('hidden')
+  if (mediaFormatRow) mediaFormatRow.classList.remove('hidden')
   syncAvailableVideoQualities(null)
 }
 
@@ -387,6 +409,7 @@ function showPreviewSkeleton() {
   previewTitle.textContent = ''
   previewMeta.textContent = ''
   playlistSwitchBtn.classList.add('hidden')
+  if (mediaFormatRow) mediaFormatRow.classList.remove('hidden')
   syncAvailableVideoQualities(null)
   previewCard.classList.add('skeleton')
   previewDrawer.classList.add('open')
@@ -410,7 +433,9 @@ function triggerPreview(url, forcePlaylist = false) {
     thumbnail: '',
     isPlaylist: forcePlaylist,
     hasPlaylist: false,
-    itemCount: 0
+    itemCount: 0,
+    isPhoto: false,
+    photoCount: 0
   }
 
   const platform = detectPlatform(url)
@@ -505,7 +530,7 @@ audioQualityButtons.forEach((btn) => {
   btn.addEventListener('click', () => setAudioQuality(btn.dataset.aquality))
 })
 
-// Enqueue Download (Non-Blocking: immediately clears dock for next video)
+// Enqueue Download (Non-Blocking: immediately clears dock for next link)
 form.addEventListener('submit', (e) => {
   e.preventDefault()
 
@@ -521,13 +546,17 @@ form.addEventListener('submit', (e) => {
     return
   }
 
-  const quality = selectedFormat === 'mp3' ? selectedAudioQuality : selectedVideoQuality
-  const title = currentInspect.title || (currentInspect.isPlaylist ? 'Playlist' : 'Video')
+  const isPhoto = Boolean(currentInspect.isPhoto)
+  const formatToSend = isPhoto ? 'photo' : selectedFormat
+  const quality = isPhoto ? 'hd' : selectedFormat === 'mp3' ? selectedAudioQuality : selectedVideoQuality
+  const title =
+    currentInspect.title ||
+    (isPhoto ? 'Instagram Photo' : currentInspect.isPlaylist ? 'Playlist' : 'Video')
   const thumb = currentInspect.thumbnail || ''
   const isPl = Boolean(currentInspect.isPlaylist)
 
   if (isAndroid) {
-    window.AndroidBridge.enqueueDownload(videoUrl, selectedFormat, quality, title, thumb, isPl)
+    window.AndroidBridge.enqueueDownload(videoUrl, formatToSend, quality, title, thumb, isPl)
   }
 
   input.value = ''
@@ -535,7 +564,14 @@ form.addEventListener('submit', (e) => {
   platformIcon.innerHTML = ICONS.link
   platformIcon.classList.remove('detected')
   inputAction.textContent = 'Paste'
-  setMessage(isPl ? 'Playlist queued — paste another link anytime' : 'Download started — paste another link anytime', '')
+  setMessage(
+    isPhoto
+      ? 'Photo queued — paste another link anytime'
+      : isPl
+        ? 'Playlist queued — paste another link anytime'
+        : 'Download started — paste another link anytime',
+    ''
+  )
 })
 
 // --- 5. Top Active Queue Strip ---
@@ -595,7 +631,7 @@ function renderQueue() {
       .map(
         (j) => `
           <div class="pending-row">
-            <span class="pending-name">${j.isPlaylist ? 'Playlist · ' : ''}${escapeHtml(j.title)}</span>
+            <span class="pending-name">${j.format === 'photo' ? 'Photo · ' : j.isPlaylist ? 'Playlist · ' : ''}${escapeHtml(j.title)}</span>
             <button class="mini-btn danger" type="button" data-cancel-id="${j.id}">✕</button>
           </div>
         `
@@ -616,7 +652,7 @@ queuePendingList.addEventListener('click', (e) => {
   }
 })
 
-// --- 6. Library Rendering (Videos / Audio / Playlists) ---
+// --- 6. Library Rendering (Videos / Audio / Photos / Playlists) ---
 libTabs.forEach((tab) => {
   tab.addEventListener('click', () => {
     activeLibTab = tab.dataset.tab
@@ -634,6 +670,7 @@ plBackBtn.addEventListener('click', () => {
 function renderLibrary() {
   const videos = libraryItems.filter((i) => i.category === 'video')
   const audios = libraryItems.filter((i) => i.category === 'audio')
+  const photos = libraryItems.filter((i) => i.category === 'photo')
   const playlistEntries = libraryItems.filter((i) => i.category === 'playlist')
 
   const plMap = new Map()
@@ -653,6 +690,7 @@ function renderLibrary() {
   libTotalBadge.textContent = String(libraryItems.length)
   countVideoEl.textContent = String(videos.length)
   countAudioEl.textContent = String(audios.length)
+  if (countPhotoEl) countPhotoEl.textContent = String(photos.length)
   countPlaylistEl.textContent = String(playlists.length)
 
   playlistBreadcrumb.classList.add('hidden')
@@ -686,6 +724,7 @@ function renderLibrary() {
   let listToShow = []
   if (activeLibTab === 'video') listToShow = videos
   else if (activeLibTab === 'audio') listToShow = audios
+  else if (activeLibTab === 'photo') listToShow = photos
   else if (activeLibTab === 'playlist' && openPlaylistId) {
     const pl = plMap.get(openPlaylistId)
     if (!pl) {
@@ -699,7 +738,12 @@ function renderLibrary() {
   }
 
   if (!listToShow.length) {
-    const emptyLabel = activeLibTab === 'audio' ? 'No downloaded audio yet.' : 'No downloaded videos yet.'
+    const emptyLabel =
+      activeLibTab === 'audio'
+        ? 'No downloaded audio yet.'
+        : activeLibTab === 'photo'
+          ? 'No downloaded photos yet.'
+          : 'No downloaded videos yet.'
     libraryList.innerHTML = `<p class="lib-empty">${emptyLabel}</p>`
     return
   }
@@ -715,9 +759,11 @@ function renderLibrary() {
 
       const thumbHtml = item.thumbnail
         ? `<img src="${escapeHtml(item.thumbnail)}" alt="" referrerpolicy="no-referrer" />`
-        : item.format === 'mp3'
-          ? '♪'
-          : '▶'
+        : item.category === 'photo'
+          ? '▣'
+          : item.format === 'mp3'
+            ? '♪'
+            : '▶'
 
       return `
         <div class="media-row">
@@ -728,7 +774,7 @@ function renderLibrary() {
           </div>
           <div class="media-actions">
             <button class="play-chip ${isPlayingThis ? 'playing' : ''}" type="button" data-play-id="${item.id}">
-              ${isPlayingThis ? 'Playing' : 'Play'}
+              ${item.category === 'photo' ? 'View' : isPlayingThis ? 'Playing' : 'Play'}
             </button>
           </div>
         </div>
@@ -772,7 +818,10 @@ apSeekEl.addEventListener('change', () => {
 // --- 8. Topbar Buttons ---
 if (cookieBtn) {
   cookieBtn.addEventListener('click', () => {
-    if (isAndroid) window.AndroidBridge.openYouTubeLogin()
+    if (isAndroid) {
+      if (window.AndroidBridge.openAccountChooser) window.AndroidBridge.openAccountChooser()
+      else window.AndroidBridge.openYouTubeLogin()
+    }
   })
 }
 
@@ -798,11 +847,12 @@ window.onEngineState = (ready, err, turbo) => {
   }
 }
 
-window.onCookieState = (connected, msg) => {
-  if (cookieBtn) cookieBtn.classList.toggle('connected', Boolean(connected))
+window.onCookieState = (ytConnected, igConnected, msg) => {
+  const anyConnected = Boolean(ytConnected) || Boolean(igConnected)
+  if (cookieBtn) cookieBtn.classList.toggle('connected', anyConnected)
   if (msg) {
-    setState(connected ? 'success' : '', connected ? 'LINKED' : 'READY')
-    setMessage(msg, connected ? 'success' : '')
+    setState(anyConnected ? 'success' : '', anyConnected ? 'LINKED' : 'READY')
+    setMessage(msg, anyConnected ? 'success' : '')
   }
 }
 
@@ -833,18 +883,24 @@ window.onInfoResult = (jsonStr) => {
     currentInspect.isPlaylist = Boolean(data.isPlaylist)
     currentInspect.hasPlaylist = Boolean(data.hasPlaylist)
     currentInspect.itemCount = Number(data.itemCount || 0)
+    currentInspect.isPhoto = Boolean(data.isPhoto)
+    currentInspect.photoCount = Number(data.photoCount || 0)
+
+    if (mediaFormatRow) {
+      mediaFormatRow.classList.toggle('hidden', currentInspect.isPhoto)
+    }
 
     const maxBadge = data.maxQuality ? `Up to ${data.maxQuality}` : null
     const metaParts = [data.uploader, data.platform, maxBadge].filter(Boolean)
     if (metaParts.length) previewMeta.textContent = metaParts.join(' · ')
 
-    if (data.maxHeight && !currentInspect.isPlaylist) {
+    if (data.maxHeight && !currentInspect.isPlaylist && !currentInspect.isPhoto) {
       syncAvailableVideoQualities(data.maxHeight)
     } else {
       syncAvailableVideoQualities(null)
     }
 
-    if (currentInspect.hasPlaylist && !/\/playlist/i.test(input.value)) {
+    if (currentInspect.hasPlaylist && !currentInspect.isPhoto && !/\/playlist/i.test(input.value)) {
       playlistSwitchBtn.textContent = currentInspect.isPlaylist
         ? 'Switch to single video'
         : 'Download full playlist'
@@ -854,7 +910,16 @@ window.onInfoResult = (jsonStr) => {
     }
 
     setState(queueJobs.length ? 'active' : '', queueJobs.length ? 'ACTIVE' : 'READY')
-    setMessage(currentInspect.isPlaylist ? 'Playlist ready — choose format' : 'Select format & quality', '')
+    setMessage(
+      currentInspect.isPhoto
+        ? currentInspect.photoCount > 1
+          ? `${currentInspect.photoCount} slides ready`
+          : 'HD photo ready'
+        : currentInspect.isPlaylist
+          ? 'Playlist ready — choose format'
+          : 'Select format & quality',
+      ''
+    )
     updateButtonLabel()
     if (!controlsDrawer.classList.contains('open')) {
       revealFormatsPanel()
@@ -866,14 +931,18 @@ window.onInfoResult = (jsonStr) => {
   }
 }
 
-window.onInfoError = () => {
+window.onInfoError = (errMsg) => {
   previewCard.classList.remove('skeleton')
-  previewTitle.textContent = 'Link ready'
-  previewMeta.textContent = 'Preview unavailable · You can still download'
+  const needsIgLogin = Boolean(errMsg && /instagram/i.test(errMsg) && /sign-in|login/i.test(errMsg))
+  previewTitle.textContent = needsIgLogin ? 'Instagram login needed' : 'Link ready'
+  previewMeta.textContent = errMsg || 'Preview unavailable · You can still download'
   previewDuration.textContent = ''
+  currentInspect.isPhoto = false
+  currentInspect.photoCount = 0
+  if (mediaFormatRow) mediaFormatRow.classList.remove('hidden')
   syncAvailableVideoQualities(null)
   setState(queueJobs.length ? 'active' : '', queueJobs.length ? 'ACTIVE' : 'READY')
-  setMessage('Preview unavailable — choose format', '')
+  setMessage(errMsg || 'Preview unavailable — choose format', needsIgLogin ? 'error' : '')
   revealFormatsPanel()
 }
 

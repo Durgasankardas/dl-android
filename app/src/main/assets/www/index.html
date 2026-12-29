@@ -165,6 +165,8 @@
             <div class="drawer-inner">
               <div class="controls-panel">
                 <div class="controls-row">
+                  <div id="media-format-row" class="controls-row">
+
                   <div
                     id="format-control"
                     class="segmented"
@@ -218,17 +220,21 @@
 
     <!-- VIEW 2: Categorized Library (Videos / Audio / Playlists) -->
     <section id="library-view" class="dock library-dock hidden">
-      <div class="lib-tabs" role="tablist">
-        <button type="button" class="lib-tab active" data-tab="video">
-          Videos <span id="count-video" class="tab-count">0</span>
-        </button>
-        <button type="button" class="lib-tab" data-tab="audio">
-          Audio <span id="count-audio" class="tab-count">0</span>
-        </button>
-        <button type="button" class="lib-tab" data-tab="playlist">
-          Playlists <span id="count-playlist" class="tab-count">0</span>
-        </button>
-      </div>
+         <div class="lib-tabs" role="tablist">
+     <button type="button" class="lib-tab active" data-tab="video">
+       Videos <span id="count-video" class="tab-count">0</span>
+     </button>
+     <button type="button" class="lib-tab" data-tab="audio">
+       Audio <span id="count-audio" class="tab-count">0</span>
+     </button>
+     <button type="button" class="lib-tab" data-tab="photo">
+       Photos <span id="count-photo" class="tab-count">0</span>
+     </button>
+     <button type="button" class="lib-tab" data-tab="playlist">
+       Lists <span id="count-playlist" class="tab-count">0</span>
+     </button>
+   </div>
+
 
       <div id="playlist-breadcrumb" class="pl-breadcrumb hidden">
         <button id="pl-back-btn" class="ghost-back" type="button">← All Playlists</button>
